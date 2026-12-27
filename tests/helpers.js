@@ -11,7 +11,8 @@ export const sum = (values) => values.reduce((total, value) => total + value, 0)
  * @param {number[]} [options.owners] 自家用車提供者の番号
  * @param {string} [options.mode] 負担軽減ルール
  * @param {number} [options.fixedAmount] 定額割引の金額
- * @param {[unknown, number | null][]} [options.expenses] [金額, 立替者の番号] の配列
+ * @param {[unknown, number | null, boolean?][]} [options.expenses]
+ *   [金額, 立替者の番号, 交通費か] の配列。3 番目を省略した費用は交通費（割引の対象）として登録する
  * @param {unknown} [options.unitPrice] リフト券の単価
  * @param {number | null} [options.buyer] 一括購入者の番号
  * @param {number | null} [options.organizer] 幹事の番号
@@ -30,7 +31,7 @@ export function makeInput({
   return {
     members: Array.from({ length: count }, (_, i) => ({ id: id(i + 1), isCarOwner: owners.includes(i + 1) })),
     carDiscount: { mode, fixedAmount },
-    expenses: expenses.map(([amount, payer]) => ({ amount, payerId: id(payer) })),
+    expenses: expenses.map(([amount, payer, isTransport = true]) => ({ amount, payerId: id(payer), isTransport })),
     lift: { unitPrice, buyerId: id(buyer) },
     organizerId: id(organizer),
   };
@@ -67,6 +68,7 @@ export function assertInvariants(result) {
     result.memberCount,
     result.carOwnerCount,
     result.commonTotal,
+    result.transportTotal,
     result.liftGross,
     result.subsidy,
     result.liftNet,
@@ -80,6 +82,7 @@ export function assertInvariants(result) {
   }
 
   assert.equal(result.memberCount, members.length);
+  assert.ok(result.transportTotal >= 0 && result.transportTotal <= result.commonTotal, '交通費は共通費用の内数');
   assert.equal(result.liftNet, result.liftGross - result.subsidy);
   assert.equal(result.grandTotal, result.commonTotal + result.liftNet);
   assert.equal(result.isComplete, result.issues.length === 0);

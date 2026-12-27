@@ -8,11 +8,15 @@ import {
   createBlankTrip,
   createSampleTrip,
   displayNames,
+  EXPENSE_PRESETS,
   findNameIssue,
+  isTransportTitle,
   NAME_ISSUES,
   normalizeTrip,
   removeExpense,
   removeMember,
+  setExpenseTitle,
+  TRANSPORT_PRESETS,
   TRIP_SCHEMA,
   updateExpense,
   updateMember,
@@ -27,6 +31,7 @@ describe('初期データ', () => {
     assert.deepEqual(normalizeTrip(trip), trip);
     assert.equal(trip.members.length, 2);
     assert.deepEqual(trip.expenses.map((expense) => expense.title), ['高速道路代', 'ガソリン代']);
+    assert.deepEqual(trip.expenses.map((expense) => expense.isTransport), [true, true]);
 
     const result = calculateSettlement(trip);
     assertInvariants(result);
@@ -34,19 +39,24 @@ describe('初期データ', () => {
     assert.equal(result.isComplete, true);
   });
 
-  test('サンプルデータは有効な形で、プロトタイプと同じ精算結果になる', () => {
+  test('サンプルデータは有効な形で、高速道路代とガソリン代だけが交通費になっている', () => {
     const trip = createSampleTrip();
     assert.deepEqual(normalizeTrip(trip), trip);
     assert.equal(findNameIssue(trip), null);
+    assert.deepEqual(
+      trip.expenses.map((expense) => [expense.title, expense.isTransport]),
+      [['高速道路代', true], ['ガソリン代', true], ['駐車場代', false], ['1day保険', false], ['1day保険', false]],
+    );
 
     const result = calculateSettlement(trip);
     assertInvariants(result);
     assert.equal(result.grandTotal, 37600);
-    assert.deepEqual(pick(result, 'due'), [10467, 6200, 10467, 10466]);
+    assert.equal(result.transportTotal, 23000);
+    assert.deepEqual(pick(result, 'due'), [10359, 6525, 10358, 10358]);
     assert.deepEqual(result.transfers, [
-      { fromId: 'm4', toId: 'm2', amount: 10466 },
-      { fromId: 'm3', toId: 'm2', amount: 6334 },
-      { fromId: 'm3', toId: 'm1', amount: 3333 },
+      { fromId: 'm4', toId: 'm2', amount: 10358 },
+      { fromId: 'm3', toId: 'm2', amount: 6117 },
+      { fromId: 'm3', toId: 'm1', amount: 3441 },
     ]);
   });
 
@@ -69,8 +79,9 @@ describe('参加者の追加と削除', () => {
 
     const result = calculateSettlement(after);
     assertInvariants(result);
-    // C = 25600、B = 5120、D = 2560。提供者以外は 5120 + 2560 / 4 = 5760 円。リフト券は 5 人分。
-    assert.deepEqual(pick(result, 'commonShare'), [5760, 2560, 5760, 5760, 5760]);
+    // C = 25600、B = 5120。交通費 23000 の均等負担額は 4600、D = 2300。
+    // 提供者は 5120 − 2300 = 2820 円、それ以外は 5120 + 2300 / 4 = 5695 円。リフト券は 5 人分。
+    assert.deepEqual(pick(result, 'commonShare'), [5695, 2820, 5695, 5695, 5695]);
     assert.equal(result.liftGross, 30000);
     assert.equal(result.subsidy, 15000);
     assert.deepEqual(pick(result, 'liftShare'), [3000, 3000, 3000, 3000, 3000]);
@@ -171,10 +182,17 @@ describe('参加者の追加と削除', () => {
 });
 
 describe('共通費用の追加、編集、削除', () => {
-  test('追加した費用は、費目が空、金額 0 円、立替者未選択から始まる', () => {
+  test('追加した費用は、費目が空、金額 0 円、立替者未選択、交通費以外から始まる', () => {
     const trip = addExpense(createSampleTrip());
-    assert.deepEqual(trip.expenses.at(-1), { id: 'e6', title: '', amount: 0, payerId: null });
+    assert.deepEqual(trip.expenses.at(-1), { id: 'e6', title: '', amount: 0, payerId: null, isTransport: false });
     assert.equal(calculateSettlement(trip).isComplete, true);
+  });
+
+  test('費目を指定して追加した費用は、費目が交通費の候補なら交通費になる', () => {
+    let trip = addExpense(createSampleTrip(), { title: 'ガソリン代', amount: 3000, payerId: 'm1' });
+    trip = addExpense(trip, { title: '駐車場代', amount: 500, payerId: 'm1' });
+    trip = addExpense(trip, { title: '買い出し', amount: 2000, payerId: 'm1', isTransport: true });
+    assert.deepEqual(trip.expenses.slice(-3).map((expense) => expense.isTransport), [true, false, true]);
   });
 
   test('同じ費目を複数登録でき、金額は合算される', () => {
@@ -194,6 +212,55 @@ describe('共通費用の追加、編集、削除', () => {
     const result = calculateSettlement(trip);
     assertInvariants(result);
     assert.equal(result.commonTotal, 11600);
+  });
+});
+
+describe('交通費の指定', () => {
+  test('交通費として扱う候補は高速道路代とガソリン代で、どちらも費目の候補に含まれる', () => {
+    assert.deepEqual([...TRANSPORT_PRESETS], ['高速道路代', 'ガソリン代']);
+    for (const title of TRANSPORT_PRESETS) assert.ok(EXPENSE_PRESETS.includes(title));
+  });
+
+  test('isTransportTitle は、交通費の候補と一致する費目だけを交通費と判定する', () => {
+    assert.equal(isTransportTitle('高速道路代'), true);
+    assert.equal(isTransportTitle(' ガソリン代 '), true);
+    for (const title of ['駐車場代', 'レンタカー代', '1day保険', '高速', '高速道路代（往路）', '', undefined, null, 42]) {
+      assert.equal(isTransportTitle(title), false, `費目: ${String(title)}`);
+    }
+  });
+
+  test('費目を交通費の候補にすると交通費になり、それ以外の候補にすると交通費以外になる', () => {
+    let trip = addExpense(createSampleTrip()); // e6: 費目は空、交通費以外
+    trip = setExpenseTitle(trip, 'e6', 'ガソリン代');
+    assert.deepEqual(trip.expenses.at(-1), { id: 'e6', title: 'ガソリン代', amount: 0, payerId: null, isTransport: true });
+    trip = setExpenseTitle(trip, 'e6', '駐車場代');
+    assert.equal(trip.expenses.at(-1).isTransport, false);
+    trip = setExpenseTitle(trip, 'e6', '高速道路代');
+    assert.equal(trip.expenses.at(-1).isTransport, true);
+  });
+
+  test('候補と一致しない費目では、交通費かどうかの指定を変えない', () => {
+    let trip = createSampleTrip();
+    // 入力の途中（候補と一致しない文字列）では切り替わらない。
+    trip = setExpenseTitle(trip, 'e1', '高速道路代（往路）');
+    assert.equal(trip.expenses[0].isTransport, true);
+    trip = setExpenseTitle(trip, 'e3', '駐車');
+    assert.equal(trip.expenses[2].isTransport, false);
+    // 手動で交通費にした費用は、自由な費目に書き換えても交通費のままになる。
+    trip = updateExpense(trip, 'e3', { isTransport: true });
+    trip = setExpenseTitle(trip, 'e3', 'スキー場の駐車場');
+    assert.deepEqual(trip.expenses[2], { id: 'e3', title: 'スキー場の駐車場', amount: 1000, payerId: 'm1', isTransport: true });
+  });
+
+  test('交通費の指定を切り替えると、提供者の負担額が変わる', () => {
+    const before = calculateSettlement(createSampleTrip());
+    // 駐車場代 1000 円も交通費にすると、交通費は 24000 円になる。
+    const after = calculateSettlement(updateExpense(createSampleTrip(), 'e3', { isTransport: true }));
+    assertInvariants(after);
+    assert.equal(after.transportTotal, 24000);
+    assert.deepEqual(pick(before, 'commonShare'), [7359, 3525, 7358, 7358]);
+    // B = 6400、交通費の均等負担額 6000、D = 3000。提供者 3400 円、それ以外 6400 + 1000 = 7400 円。
+    assert.deepEqual(pick(after, 'commonShare'), [7400, 3400, 7400, 7400]);
   });
 });
 
@@ -250,8 +317,8 @@ describe('normalizeTrip（保存データなどの検査）', () => {
     ]);
     assert.deepEqual(trip.carDiscount, { mode: DISCOUNT_MODES.NONE, fixedAmount: 3000 });
     assert.deepEqual(trip.expenses, [
-      { id: 'e1', title: '', amount: 14000, payerId: 'm2' },
-      { id: 'e2', title: '', amount: 0, payerId: null },
+      { id: 'e1', title: '', amount: 14000, payerId: 'm2', isTransport: false },
+      { id: 'e2', title: '', amount: 0, payerId: null, isTransport: false },
     ]);
     assert.deepEqual(trip.lift, { unitPrice: 6000, buyerId: null });
     assert.equal(trip.organizerId, null);
@@ -270,6 +337,20 @@ describe('normalizeTrip（保存データなどの検査）', () => {
     assert.equal(trip.members.find((member) => member.id === 'm1').name, 'B');
     assert.deepEqual(trip.expenses.map((expense) => expense.id), ['e3', 'e4']);
     assert.deepEqual(trip.expenses.map((expense) => expense.payerId), ['m1', 'm1']);
+  });
+
+  test('交通費かどうかの指定がない費用は、費目から補う', () => {
+    const trip = normalizeTrip({
+      members: [{ id: 'm1', name: '佐藤' }],
+      expenses: [
+        { id: 'e1', title: '高速道路代', amount: 14000, payerId: 'm1' },
+        { id: 'e2', title: 'ガソリン代', amount: 9000, payerId: 'm1', isTransport: 'yes' },
+        { id: 'e3', title: '駐車場代', amount: 1000, payerId: 'm1' },
+        { id: 'e4', title: '高速道路代', amount: 500, payerId: 'm1', isTransport: false },
+        { id: 'e5', title: '買い出し', amount: 2000, payerId: 'm1', isTransport: true },
+      ],
+    });
+    assert.deepEqual(trip.expenses.map((expense) => expense.isTransport), [true, true, false, false, true]);
   });
 
   test('長すぎる文字列は上限の長さに切り詰める', () => {

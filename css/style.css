@@ -303,9 +303,10 @@ button.on:hover {
 
 /* ---------- 共通費用 ---------- */
 
+/* 列は 費目、金額、立替者、交通費のボタン、削除ボタン の順。 */
 .expense {
   display: grid;
-  grid-template-columns: 1.45fr 1fr 1fr 30px;
+  grid-template-columns: 1.45fr 1fr 1fr 33px 30px;
   gap: 7px;
   align-items: center;
   margin: 8px 0;
@@ -527,8 +528,27 @@ noscript {
   }
 
   .expense {
-    gap: 4px;
-    grid-template-columns: 1.3fr 1fr 1fr 25px;
+    gap: 3px;
+    grid-template-columns: 1.4fr 1fr 1fr 26px 22px;
+  }
+
+  /* 狭い画面では、ボタンの横幅を詰め、押せる範囲を縦に広げる。 */
+  .expense .car {
+    padding: 7px 3px;
+  }
+
+  .expense .car svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .expense .del {
+    padding: 10px 4px;
+  }
+
+  /* 費目欄の候補一覧を開く矢印は幅を取るため、狭い画面では出さない。候補は入力時に表示される。 */
+  .expense input::-webkit-calendar-picker-indicator {
+    display: none !important;
   }
 
   .pay {

@@ -3,6 +3,9 @@
  *
  * GitHub Pages では同じアカウントの別ページと保存領域を共有するため、
  * キーには接頭辞 "snowsplit:" を付ける。
+ *
+ * 保存データの形式の版（TRIP_SCHEMA）が上がっても、キーは変えない。
+ * 古い版のデータは、読み込み時に normalizeTrip が現在の形式に直す。
  */
 
 import { normalizeTrip } from './trip.js';

@@ -2,7 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { loadTrip, saveTrip, STORAGE_KEY } from '../js/storage.js';
-import { createSampleTrip, normalizeTrip } from '../js/trip.js';
+import { createSampleTrip, normalizeTrip, TRIP_SCHEMA } from '../js/trip.js';
 
 /** localStorage の代わりに使う、メモリ上の保存先。 */
 function memoryStorage(initial = {}) {
@@ -39,7 +39,31 @@ describe('saveTrip と loadTrip', () => {
     const trip = loadTrip(memoryStorage({ [STORAGE_KEY]: JSON.stringify(raw) }));
     assert.deepEqual(trip, normalizeTrip(raw));
     assert.equal(trip.name, '白馬');
-    assert.deepEqual(trip.expenses, [{ id: 'e1', title: '', amount: 0, payerId: null }]);
+    assert.deepEqual(trip.expenses, [{ id: 'e1', title: '', amount: 0, payerId: null, isTransport: false }]);
+  });
+
+  test('交通費の指定がない旧形式（版 1）の保存データは、費目から交通費を補って復元する', () => {
+    const legacy = {
+      schema: 1,
+      name: 'ネコマ走行会',
+      members: [
+        { id: 'm1', name: '佐藤', isCarOwner: false },
+        { id: 'm2', name: '鈴木', isCarOwner: true },
+      ],
+      carDiscount: { mode: 'half', fixedAmount: 3000 },
+      expenses: [
+        { id: 'e1', title: '高速道路代', amount: 14000, payerId: 'm2' },
+        { id: 'e2', title: 'ガソリン代', amount: 9000, payerId: 'm2' },
+        { id: 'e3', title: '駐車場代', amount: 1000, payerId: 'm1' },
+      ],
+      lift: { unitPrice: 6000, buyerId: 'm1' },
+      organizerId: 'm1',
+    };
+    const trip = loadTrip(memoryStorage({ [STORAGE_KEY]: JSON.stringify(legacy) }));
+    assert.equal(trip.schema, TRIP_SCHEMA);
+    assert.deepEqual(trip.expenses.map((expense) => expense.isTransport), [true, true, false]);
+    assert.deepEqual(trip.members, legacy.members);
+    assert.deepEqual(trip.carDiscount, legacy.carDiscount);
   });
 
   test('保存先が使えない場合は、例外を出さずに失敗を返す', () => {

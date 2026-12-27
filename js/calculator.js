@@ -32,7 +32,8 @@ export const ISSUES = Object.freeze({
 /**
  * @typedef {object} SettlementInput
  * @property {{ id: string, isCarOwner?: boolean }[]} members 参加者（登録順）
- * @property {{ amount: unknown, payerId?: string | null }[]} [expenses] 共通費用
+ * @property {{ amount: unknown, payerId?: string | null, isTransport?: boolean }[]} [expenses]
+ *   共通費用。isTransport が true の費用を交通費（自家用車提供者の負担軽減の対象）として扱う
  * @property {{ mode?: string, fixedAmount?: unknown }} [carDiscount] 自家用車提供者の負担軽減
  * @property {{ unitPrice?: unknown, buyerId?: string | null }} [lift] リフト券
  * @property {string | null} [organizerId] 幹事（会社補助を後日受け取る人）
@@ -54,6 +55,7 @@ export const ISSUES = Object.freeze({
  * @property {number} memberCount 参加人数 N
  * @property {number} carOwnerCount 自家用車提供者の人数 K
  * @property {number} commonTotal 共通費用総額 C
+ * @property {number} transportTotal 交通費総額 T（C の内数。負担軽減の対象）
  * @property {number} liftGross リフト券購入総額 L
  * @property {number} subsidy 会社補助金総額 S
  * @property {number} liftNet 補助適用後のリフト券代（L − S）
@@ -124,27 +126,32 @@ export function splitEvenly(total, count) {
 /**
  * 共通費用を、自家用車提供者の負担軽減ルールに従って分ける。
  *
- * B = total / N を均等負担額、D を提供者 1 人あたりの軽減額とすると、
+ * 負担軽減の対象は、共通費用のうち交通費だけである。B = total / N を共通費用の均等負担額、
+ * Bt = transportTotal / N を交通費の均等負担額、D を提供者 1 人あたりの軽減額とすると、
+ * D は Bt から決まり（全額免除は Bt、半額免除は Bt / 2、定額割引は min(指定金額, Bt)）、
  * 提供者は B − D、それ以外は B + K × D / (N − K) を負担する。
- * 提供者が 0 人または全員の場合は均等割りにする。
+ * 交通費以外の共通費用は、提供者も含めた全員が均等に負担する。
+ * 提供者が 0 人または全員の場合と、交通費が 0 円の場合は均等割りにする。
  *
  * @param {number} total 共通費用総額 C（0 以上の整数）
+ * @param {number} transportTotal 交通費総額 T（C の内数。total を超える値は total として扱う）
  * @param {boolean[]} ownerFlags 参加者ごとの「自家用車提供者か」（登録順）
  * @param {string} mode DISCOUNT_MODES の値。それ以外は傾斜なしとして扱う
  * @param {number} [fixedAmount] 定額割引の指定金額（0 以上の整数）
  * @returns {number[]} 参加者ごとの負担額。合計は total に等しい
  */
-export function splitCommonCost(total, ownerFlags, mode, fixedAmount = 0) {
+export function splitCommonCost(total, transportTotal, ownerFlags, mode, fixedAmount = 0) {
   const n = ownerFlags.length;
   const k = ownerFlags.filter(Boolean).length;
+  const transport = Math.max(0, Math.min(transportTotal, total));
 
   // 軽減額 D を 1/(2N) 円単位の整数で持つ（doubledReduction = D × 2N）。
-  // 半額免除の D = C / 2N まで整数で表せる。
+  // 半額免除の D = T / 2N まで整数で表せる。
   let doubledReduction = 0;
   if (k > 0 && k < n) {
-    if (mode === DISCOUNT_MODES.FULL) doubledReduction = 2 * total;
-    else if (mode === DISCOUNT_MODES.HALF) doubledReduction = total;
-    else if (mode === DISCOUNT_MODES.FIXED) doubledReduction = 2 * Math.min(fixedAmount * n, total);
+    if (mode === DISCOUNT_MODES.FULL) doubledReduction = 2 * transport;
+    else if (mode === DISCOUNT_MODES.HALF) doubledReduction = transport;
+    else if (mode === DISCOUNT_MODES.FIXED) doubledReduction = 2 * Math.min(fixedAmount * n, transport);
   }
   if (doubledReduction === 0) return splitEvenly(total, n);
 
@@ -210,10 +217,13 @@ export function calculateSettlement(input) {
   const expenses = (Array.isArray(input?.expenses) ? input.expenses : []).map((expense) => ({
     amount: toYen(expense?.amount),
     payer: indexOfMember(expense?.payerId),
+    isTransport: expense?.isTransport === true,
   }));
   const commonTotal = sum(expenses.map((expense) => expense.amount));
+  const transportTotal = sum(expenses.filter((expense) => expense.isTransport).map((expense) => expense.amount));
   const commonShares = splitCommonCost(
     commonTotal,
+    transportTotal,
     ownerFlags,
     input?.carDiscount?.mode,
     toYen(input?.carDiscount?.fixedAmount),
@@ -258,6 +268,7 @@ export function calculateSettlement(input) {
     memberCount: n,
     carOwnerCount: ownerFlags.filter(Boolean).length,
     commonTotal,
+    transportTotal,
     liftGross,
     subsidy,
     liftNet,

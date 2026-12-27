@@ -24,6 +24,7 @@ import {
   NAME_ISSUES,
   removeExpense,
   removeMember,
+  setExpenseTitle,
   updateExpense,
   updateMember,
 } from './trip.js';
@@ -125,11 +126,11 @@ export function mountApp({ trip: initialTrip, persist }) {
     const rows = trip.expenses
       .map((expense) => {
         const id = esc(expense.id);
-        return `<div class="expense"><input aria-label="費目" maxlength="${EXPENSE_TITLE_MAX}" placeholder="費目" list="expense-presets" autocomplete="off" value="${esc(expense.title)}" data-field="expense-title" data-id="${id}">${moneyInput('expense-amount', expense.amount, '金額', expense.id)}${memberSelect('expense-payer', expense.payerId, '立替者', expense.id)}<button class="del" type="button" aria-label="費用削除" data-action="remove-expense" data-id="${id}">×</button></div>`;
+        return `<div class="expense"><input aria-label="費目" maxlength="${EXPENSE_TITLE_MAX}" placeholder="費目" list="expense-presets" autocomplete="off" value="${esc(expense.title)}" data-field="expense-title" data-id="${id}">${moneyInput('expense-amount', expense.amount, '金額', expense.id)}${memberSelect('expense-payer', expense.payerId, '立替者', expense.id)}<button class="car${expense.isTransport ? ' on' : ''}" type="button" title="交通費（割引の対象）" aria-label="交通費（割引の対象）" aria-pressed="${expense.isTransport}" data-action="toggle-transport" data-id="${id}">${icon('car')}</button><button class="del" type="button" aria-label="費用削除" data-action="remove-expense" data-id="${id}">×</button></div>`;
       })
       .join('');
     const presets = EXPENSE_PRESETS.map((title) => `<option value="${esc(title)}"></option>`).join('');
-    return `<section><h2>${icon('bill')}共通費用<small id="common"></small></h2><div class="expense muted"><span>費目</span><span>金額（円）</span><span>立替者</span></div>${rows}<button class="add" type="button" data-action="add-expense">＋ 費用を追加</button><datalist id="expense-presets">${presets}</datalist></section>`;
+    return `<section><h2>${icon('bill')}共通費用<small id="common"></small></h2><div class="expense muted"><span>費目</span><span>金額（円）</span><span>立替者</span></div>${rows}<button class="add" type="button" data-action="add-expense">＋ 費用を追加</button><p class="muted">車のアイコンを押して、割引の対象にする交通費を選択</p><datalist id="expense-presets">${presets}</datalist></section>`;
   }
 
   function liftSection() {
@@ -163,11 +164,12 @@ export function mountApp({ trip: initialTrip, persist }) {
   }
 
   function ruleText() {
-    const { memberCount, carOwnerCount } = settlement;
+    const { memberCount, carOwnerCount, transportTotal } = settlement;
     if (carOwnerCount === 0) return '提供者未選択のため均等割り';
     if (carOwnerCount === memberCount) return '全員が提供者のため均等割り';
-    const cap = trip.carDiscount.mode === DISCOUNT_MODES.FIXED ? '割引は均等負担額が上限。' : '';
-    return `共通費用のみ対象。${cap}提供者 ${carOwnerCount}人`;
+    if (transportTotal === 0) return '交通費が0円のため均等割り';
+    const cap = trip.carDiscount.mode === DISCOUNT_MODES.FIXED ? '割引は交通費の均等負担額が上限。' : '';
+    return `交通費 ${formatYen(transportTotal)} が対象。${cap}提供者 ${carOwnerCount}人`;
   }
 
   function renderResult(savedText) {
@@ -277,6 +279,17 @@ export function mountApp({ trip: initialTrip, persist }) {
     return Number(digits);
   }
 
+  /** 費用の行にある交通費のボタンを、データの状態に合わせる。入力欄は作り直さない。 */
+  function syncTransportButton(expenseId) {
+    const expense = trip.expenses.find((item) => item.id === expenseId);
+    const button = [...els.edit.querySelectorAll('[data-action="toggle-transport"]')].find(
+      (el) => el.dataset.id === expenseId,
+    );
+    if (!expense || !button) return;
+    button.classList.toggle('on', expense.isTransport);
+    button.setAttribute('aria-pressed', String(expense.isTransport));
+  }
+
   /** 選択欄に並ぶ参加者名を、入力中の名前に合わせる。 */
   function syncMemberLabels(memberId) {
     const name = displayNames(trip)[trip.members.findIndex((member) => member.id === memberId)];
@@ -323,6 +336,13 @@ export function mountApp({ trip: initialTrip, persist }) {
       renderEditor();
       [...els.edit.querySelectorAll('.expense input[data-field="expense-title"]')].at(-1)?.focus();
     },
+    'toggle-transport': ({ id }) => {
+      const expense = trip.expenses.find((item) => item.id === id);
+      if (!expense) return;
+      trip = updateExpense(trip, id, { isTransport: !expense.isTransport });
+      syncTransportButton(id);
+      refresh();
+    },
     'remove-expense': ({ id }) => {
       const expense = trip.expenses.find((item) => item.id === id);
       if (!expense) return;
@@ -366,7 +386,9 @@ export function mountApp({ trip: initialTrip, persist }) {
       trip = updateMember(trip, id, { name: input.value });
       syncMemberLabels(id);
     } else if (field === 'expense-title') {
-      trip = updateExpense(trip, id, { title: input.value });
+      // 費目が入力候補と一致したときは、交通費かどうかも候補に合わせて切り替わる。
+      trip = setExpenseTitle(trip, id, input.value);
+      syncTransportButton(id);
     } else if (field === 'expense-amount') {
       trip = updateExpense(trip, id, { amount: readAmount(input) });
     } else if (field === 'discount-amount') {

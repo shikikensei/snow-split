@@ -8,8 +8,12 @@
 
 import { DISCOUNT_MODES, toYen } from './calculator.js';
 
-/** 保存データの形式の版。形式を変えるときは storage.js に移行処理を足す。 */
-export const TRIP_SCHEMA = 1;
+/**
+ * 保存データの形式の版。
+ * 1: 初版。2: 共通費用に isTransport（交通費か）を追加。
+ * 版 1 のデータは isTransport を持たないため、normalizeTrip が費目から補う。
+ */
+export const TRIP_SCHEMA = 2;
 
 export const TRIP_NAME_MAX = 35;
 export const MEMBER_NAME_MAX = 18;
@@ -23,6 +27,9 @@ export const EXPENSE_PRESETS = Object.freeze([
   'レンタカー代',
   '1day保険',
 ]);
+
+/** 費目の入力候補のうち、交通費（自家用車提供者の負担軽減の対象）として扱うもの。 */
+export const TRANSPORT_PRESETS = Object.freeze(['高速道路代', 'ガソリン代']);
 
 /** 参加者名に関する入力不備。 */
 export const NAME_ISSUES = Object.freeze({
@@ -43,6 +50,7 @@ export const NAME_ISSUES = Object.freeze({
  * @property {string} title 費目
  * @property {number} amount 金額（円）
  * @property {string | null} payerId 立替者。未選択は null
+ * @property {boolean} isTransport 交通費か。true の費用だけが自家用車提供者の負担軽減の対象になる
  */
 
 /**
@@ -72,6 +80,11 @@ function nextId(prefix, existingIds) {
 
 const cleanText = (value, maxLength) => (typeof value === 'string' ? value.slice(0, maxLength) : '');
 
+/** 費目が、交通費として扱う入力候補と一致するか。前後の空白は無視する。 */
+export function isTransportTitle(title) {
+  return typeof title === 'string' && TRANSPORT_PRESETS.includes(title.trim());
+}
+
 /**
  * 項目ごとの id を決める。「接頭辞 + 数字」の形で重複のない id はそのまま使い、
  * それ以外には、元データのどの id とも重ならない id を振り直す。
@@ -99,8 +112,8 @@ export function createBlankTrip() {
     ],
     carDiscount: { mode: DISCOUNT_MODES.NONE, fixedAmount: 0 },
     expenses: [
-      { id: 'e1', title: '高速道路代', amount: 0, payerId: 'm1' },
-      { id: 'e2', title: 'ガソリン代', amount: 0, payerId: 'm1' },
+      { id: 'e1', title: '高速道路代', amount: 0, payerId: 'm1', isTransport: true },
+      { id: 'e2', title: 'ガソリン代', amount: 0, payerId: 'm1', isTransport: true },
     ],
     lift: { unitPrice: 0, buyerId: 'm1' },
     organizerId: 'm1',
@@ -120,11 +133,11 @@ export function createSampleTrip() {
     ],
     carDiscount: { mode: DISCOUNT_MODES.HALF, fixedAmount: 3000 },
     expenses: [
-      { id: 'e1', title: '高速道路代', amount: 14000, payerId: 'm2' },
-      { id: 'e2', title: 'ガソリン代', amount: 9000, payerId: 'm2' },
-      { id: 'e3', title: '駐車場代', amount: 1000, payerId: 'm1' },
-      { id: 'e4', title: '1day保険', amount: 800, payerId: 'm1' },
-      { id: 'e5', title: '1day保険', amount: 800, payerId: 'm3' },
+      { id: 'e1', title: '高速道路代', amount: 14000, payerId: 'm2', isTransport: true },
+      { id: 'e2', title: 'ガソリン代', amount: 9000, payerId: 'm2', isTransport: true },
+      { id: 'e3', title: '駐車場代', amount: 1000, payerId: 'm1', isTransport: false },
+      { id: 'e4', title: '1day保険', amount: 800, payerId: 'm1', isTransport: false },
+      { id: 'e5', title: '1day保険', amount: 800, payerId: 'm3', isTransport: false },
     ],
     lift: { unitPrice: 6000, buyerId: 'm1' },
     organizerId: 'm1',
@@ -136,6 +149,8 @@ export function createSampleTrip() {
  *
  * 型の合わない項目は既定値にし、金額は 0 以上の整数にする。
  * 存在しない参加者を指す立替者、一括購入者、幹事は未選択（null）にする。
+ * 交通費かどうかの指定がない費用（版 1 の保存データなど）は、費目が交通費の入力候補と
+ * 一致する場合に交通費とする。
  * 参加者が 1 人もいなければ、名前が空の参加者を 1 人入れる。
  *
  * @param {unknown} raw
@@ -156,12 +171,16 @@ export function normalizeTrip(raw) {
 
   const expenseItems = (Array.isArray(source.expenses) ? source.expenses : []).filter(isObject);
   const expenseIds = assignIds(expenseItems, 'e');
-  const expenses = expenseItems.map((item, i) => ({
-    id: expenseIds[i],
-    title: cleanText(item.title, EXPENSE_TITLE_MAX),
-    amount: toYen(item.amount),
-    payerId: knownMember(item.payerId),
-  }));
+  const expenses = expenseItems.map((item, i) => {
+    const title = cleanText(item.title, EXPENSE_TITLE_MAX);
+    return {
+      id: expenseIds[i],
+      title,
+      amount: toYen(item.amount),
+      payerId: knownMember(item.payerId),
+      isTransport: typeof item.isTransport === 'boolean' ? item.isTransport : isTransportTitle(title),
+    };
+  });
 
   const discount = isObject(source.carDiscount) ? source.carDiscount : {};
   const lift = isObject(source.lift) ? source.lift : {};
@@ -235,29 +254,46 @@ export function removeMember(trip, memberId) {
   };
 }
 
-/** 共通費用を末尾に追加する。費目は空、金額は 0 円、立替者は未選択から始める。 */
+/**
+ * 共通費用を末尾に追加する。費目は空、金額は 0 円、立替者は未選択から始める。
+ * 交通費かどうかを指定しない場合は、費目が交通費の入力候補と一致するときに交通費とする。
+ */
 export function addExpense(trip, expense = {}) {
   const id = nextId('e', trip.expenses.map((item) => item.id));
+  const title = cleanText(expense.title, EXPENSE_TITLE_MAX);
   return {
     ...trip,
     expenses: [
       ...trip.expenses,
       {
         id,
-        title: cleanText(expense.title, EXPENSE_TITLE_MAX),
+        title,
         amount: toYen(expense.amount),
         payerId: expense.payerId ?? null,
+        isTransport: typeof expense.isTransport === 'boolean' ? expense.isTransport : isTransportTitle(title),
       },
     ],
   };
 }
 
-/** 共通費用の項目（title、amount、payerId）を更新する。 */
+/** 共通費用の項目（title、amount、payerId、isTransport）を更新する。 */
 export function updateExpense(trip, expenseId, patch) {
   return {
     ...trip,
     expenses: trip.expenses.map((expense) => (expense.id === expenseId ? { ...expense, ...patch } : expense)),
   };
+}
+
+/**
+ * 共通費用の費目を変更する。
+ * 費目が入力候補のどれかと一致したときは、その候補に合わせて交通費かどうかを切り替える
+ * （高速道路代とガソリン代は交通費、それ以外の候補は交通費以外）。
+ * 候補と一致しない費目では、交通費かどうかの指定を変えない。
+ */
+export function setExpenseTitle(trip, expenseId, title) {
+  const patch = { title };
+  if (EXPENSE_PRESETS.includes(title.trim())) patch.isTransport = isTransportTitle(title);
+  return updateExpense(trip, expenseId, patch);
 }
 
 /** 共通費用を削除する。 */

@@ -82,65 +82,103 @@ describe('splitEvenly（均等割り）', () => {
 });
 
 describe('splitCommonCost（共通費用の分担）', () => {
-  test('傾斜なしは均等割りになる', () => {
-    assert.deepEqual(splitCommonCost(12000, [false, true, false, false], NONE), [3000, 3000, 3000, 3000]);
+  // 引数は (共通費用総額, うち交通費, 提供者かどうか, 負担軽減ルール, 定額割引の金額)。
+  describe('共通費用がすべて交通費の場合', () => {
+    test('傾斜なしは均等割りになる', () => {
+      assert.deepEqual(splitCommonCost(12000, 12000, [false, true, false, false], NONE), [3000, 3000, 3000, 3000]);
+    });
+
+    test('全額免除は提供者の負担を 0 円にし、残りの参加者で分ける', () => {
+      assert.deepEqual(splitCommonCost(12000, 12000, [false, true, false, false], FULL), [4000, 0, 4000, 4000]);
+    });
+
+    test('半額免除は提供者の負担を均等負担額の 50% にする', () => {
+      assert.deepEqual(splitCommonCost(12000, 12000, [false, true, false, false], HALF), [3500, 1500, 3500, 3500]);
+    });
+
+    test('定額割引は指定金額だけ提供者の負担を減らす', () => {
+      assert.deepEqual(splitCommonCost(12000, 12000, [true, false, false, false], FIXED, 1500), [1500, 3500, 3500, 3500]);
+    });
+
+    test('定額割引は均等負担額を上限とする', () => {
+      assert.deepEqual(splitCommonCost(12000, 12000, [true, false, false, false], FIXED, 3000), [0, 4000, 4000, 4000]);
+      assert.deepEqual(splitCommonCost(12000, 12000, [true, false, false, false], FIXED, 5000), [0, 4000, 4000, 4000]);
+      // 均等負担額が 3333.33… 円でも、提供者の負担はマイナスにならない。
+      assert.deepEqual(splitCommonCost(10000, 10000, [true, false, false], FIXED, 5000), [0, 5000, 5000]);
+      assert.deepEqual(splitCommonCost(10000, 10000, [true, false, false], FIXED, 3334), [0, 5000, 5000]);
+    });
+
+    test('定額割引が均等負担額をわずかに下回る場合は、端数の大きい側に 1 円を配る', () => {
+      // C = 10000: 提供者 0.33… 円、それ以外 4999.83… 円。余り 2 円は端数の大きい 2 人に配る。
+      assert.deepEqual(splitCommonCost(10000, 10000, [true, false, false], FIXED, 3333), [0, 5000, 5000]);
+      // C = 10001: 提供者 0.66… 円、それ以外 5000.16… 円。余り 1 円は提供者に配る。
+      assert.deepEqual(splitCommonCost(10001, 10001, [true, false, false], FIXED, 3333), [1, 5000, 5000]);
+    });
+
+    test('定額割引が 0 円なら均等割りになる', () => {
+      assert.deepEqual(splitCommonCost(12000, 12000, [true, false, false, false], FIXED, 0), [3000, 3000, 3000, 3000]);
+    });
+
+    test('提供者が複数人でも同じ軽減ルールを全員に適用する', () => {
+      // B = 4000、D = 2000。提供者以外は 4000 + 2 × 2000 / 3 = 5333.33… 円。
+      assert.deepEqual(splitCommonCost(20000, 20000, [true, true, false, false, false], HALF), [2000, 2000, 5334, 5333, 5333]);
+      assert.deepEqual(splitCommonCost(30000, 30000, [true, false, false, true, false, false], FULL), [0, 7500, 7500, 0, 7500, 7500]);
+      assert.deepEqual(splitCommonCost(30000, 30000, [true, false, false, true, false, false], FIXED, 1000), [4000, 5500, 5500, 4000, 5500, 5500]);
+    });
+
+    test('割り切れない金額でも合計が一致する', () => {
+      // B = 6400、D = 3200。提供者以外は 6400 + 3200 / 3 = 7466.66… 円。
+      assert.deepEqual(splitCommonCost(25600, 25600, [false, true, false, false], HALF), [7467, 3200, 7467, 7466]);
+      // B = 3333.66…、D = 1666.83…。提供者は 1666.83…、それ以外は 4167.08… 円。
+      assert.deepEqual(splitCommonCost(10001, 10001, [true, false, false], HALF), [1667, 4167, 4167]);
+    });
   });
 
-  test('全額免除は提供者の負担を 0 円にし、残りの参加者で分ける', () => {
-    assert.deepEqual(splitCommonCost(12000, [false, true, false, false], FULL), [4000, 0, 4000, 4000]);
-  });
+  describe('交通費以外の共通費用がある場合', () => {
+    test('全額免除で 0 円になるのは交通費の負担だけで、それ以外は提供者も均等に負担する', () => {
+      // 交通費 12000、それ以外 4000。提供者は 4000 / 4 = 1000 円、ほかは 1000 + 12000 / 3 = 5000 円。
+      assert.deepEqual(splitCommonCost(16000, 12000, [false, true, false, false], FULL), [5000, 1000, 5000, 5000]);
+    });
 
-  test('半額免除は提供者の負担を均等負担額の 50% にする', () => {
-    assert.deepEqual(splitCommonCost(12000, [false, true, false, false], HALF), [3500, 1500, 3500, 3500]);
-  });
+    test('半額免除は交通費の均等負担額の 50% を軽減する（サンプルデータ）', () => {
+      // 交通費 23000、それ以外 2600。B = 6400、交通費の均等負担額 5750、D = 2875。
+      // 提供者は 6400 − 2875 = 3525 円、ほかは 6400 + 2875 / 3 = 7358.33… 円。
+      assert.deepEqual(splitCommonCost(25600, 23000, [false, true, false, false], HALF), [7359, 3525, 7358, 7358]);
+    });
 
-  test('定額割引は指定金額だけ提供者の負担を減らす', () => {
-    assert.deepEqual(splitCommonCost(12000, [true, false, false, false], FIXED, 1500), [1500, 3500, 3500, 3500]);
-  });
+    test('定額割引は交通費の均等負担額を上限とする', () => {
+      // 交通費 8000（均等負担額 2000）、それ以外 8000。指定 5000 円でも軽減は 2000 円まで。
+      assert.deepEqual(splitCommonCost(16000, 8000, [true, false, false, false], FIXED, 5000), [2000, 4667, 4667, 4666]);
+      assert.deepEqual(splitCommonCost(16000, 8000, [true, false, false, false], FIXED, 2000), [2000, 4667, 4667, 4666]);
+      assert.deepEqual(splitCommonCost(16000, 8000, [true, false, false, false], FIXED, 1500), [2500, 4500, 4500, 4500]);
+    });
 
-  test('定額割引は均等負担額を上限とする', () => {
-    assert.deepEqual(splitCommonCost(12000, [true, false, false, false], FIXED, 3000), [0, 4000, 4000, 4000]);
-    assert.deepEqual(splitCommonCost(12000, [true, false, false, false], FIXED, 5000), [0, 4000, 4000, 4000]);
-    // 均等負担額が 3333.33… 円でも、提供者の負担はマイナスにならない。
-    assert.deepEqual(splitCommonCost(10000, [true, false, false], FIXED, 5000), [0, 5000, 5000]);
-    assert.deepEqual(splitCommonCost(10000, [true, false, false], FIXED, 3334), [0, 5000, 5000]);
-  });
+    test('交通費が 0 円なら、どのルールでも均等割りになる', () => {
+      for (const mode of [NONE, FULL, HALF, FIXED]) {
+        assert.deepEqual(splitCommonCost(12000, 0, [false, true, false, false], mode, 2000), [3000, 3000, 3000, 3000]);
+      }
+    });
 
-  test('定額割引が均等負担額をわずかに下回る場合は、端数の大きい側に 1 円を配る', () => {
-    // C = 10000: 提供者 0.33… 円、それ以外 4999.83… 円。余り 2 円は端数の大きい 2 人に配る。
-    assert.deepEqual(splitCommonCost(10000, [true, false, false], FIXED, 3333), [0, 5000, 5000]);
-    // C = 10001: 提供者 0.66… 円、それ以外 5000.16… 円。余り 1 円は提供者に配る。
-    assert.deepEqual(splitCommonCost(10001, [true, false, false], FIXED, 3333), [1, 5000, 5000]);
-  });
+    test('提供者の負担は、交通費以外の均等負担額を下回らない', () => {
+      // 交通費 9000、それ以外 3000。全額免除でも提供者は 3000 / 3 = 1000 円を負担する。
+      assert.deepEqual(splitCommonCost(12000, 9000, [true, false, false], FULL), [1000, 5500, 5500]);
+    });
 
-  test('定額割引が 0 円なら均等割りになる', () => {
-    assert.deepEqual(splitCommonCost(12000, [true, false, false, false], FIXED, 0), [3000, 3000, 3000, 3000]);
-  });
-
-  test('提供者が複数人でも同じ軽減ルールを全員に適用する', () => {
-    // B = 4000、D = 2000。提供者以外は 4000 + 2 × 2000 / 3 = 5333.33… 円。
-    assert.deepEqual(splitCommonCost(20000, [true, true, false, false, false], HALF), [2000, 2000, 5334, 5333, 5333]);
-    assert.deepEqual(splitCommonCost(30000, [true, false, false, true, false, false], FULL), [0, 7500, 7500, 0, 7500, 7500]);
-    assert.deepEqual(splitCommonCost(30000, [true, false, false, true, false, false], FIXED, 1000), [4000, 5500, 5500, 4000, 5500, 5500]);
+    test('交通費が共通費用総額を超える指定は、総額までとして扱う', () => {
+      assert.deepEqual(splitCommonCost(12000, 99999, [false, true, false, false], FULL), [4000, 0, 4000, 4000]);
+    });
   });
 
   test('提供者が 0 人または全員なら、どのルールでも均等割りになる', () => {
     for (const mode of [NONE, FULL, HALF, FIXED]) {
-      assert.deepEqual(splitCommonCost(9000, [false, false, false], mode, 2000), [3000, 3000, 3000]);
-      assert.deepEqual(splitCommonCost(9000, [true, true, true], mode, 2000), [3000, 3000, 3000]);
+      assert.deepEqual(splitCommonCost(9000, 9000, [false, false, false], mode, 2000), [3000, 3000, 3000]);
+      assert.deepEqual(splitCommonCost(9000, 9000, [true, true, true], mode, 2000), [3000, 3000, 3000]);
     }
   });
 
   test('知らないルール名は傾斜なしとして扱う', () => {
-    assert.deepEqual(splitCommonCost(9000, [true, false, false], 'unknown'), [3000, 3000, 3000]);
-    assert.deepEqual(splitCommonCost(9000, [true, false, false], undefined), [3000, 3000, 3000]);
-  });
-
-  test('割り切れない金額でも合計が一致する', () => {
-    // サンプルデータ: B = 6400、D = 3200。提供者以外は 6400 + 3200 / 3 = 7466.66… 円。
-    assert.deepEqual(splitCommonCost(25600, [false, true, false, false], HALF), [7467, 3200, 7467, 7466]);
-    // B = 3333.66…、D = 1666.83…。提供者は 1666.83…、それ以外は 4167.08… 円。
-    assert.deepEqual(splitCommonCost(10001, [true, false, false], HALF), [1667, 4167, 4167]);
+    assert.deepEqual(splitCommonCost(9000, 9000, [true, false, false], 'unknown'), [3000, 3000, 3000]);
+    assert.deepEqual(splitCommonCost(9000, 9000, [true, false, false], undefined), [3000, 3000, 3000]);
   });
 });
 
@@ -206,7 +244,7 @@ describe('calculateSettlement（精算）', () => {
         count: 4,
         owners: [2],
         mode: HALF,
-        expenses: [[14000, 2], [9000, 2], [1000, 1], [800, 1], [800, 3]],
+        expenses: [[14000, 2, true], [9000, 2, true], [1000, 1, false], [800, 1, false], [800, 3, false]],
         unitPrice: 6000,
         buyer: 1,
         organizer: 1,
@@ -214,14 +252,15 @@ describe('calculateSettlement（精算）', () => {
     );
     assertInvariants(result);
     assert.equal(result.commonTotal, 25600);
+    assert.equal(result.transportTotal, 23000); // 高速道路代 14000 + ガソリン代 9000
     assert.equal(result.liftGross, 24000);
     assert.equal(result.subsidy, 12000);
     assert.equal(result.liftNet, 12000);
     assert.equal(result.grandTotal, 37600);
     assert.equal(result.averagePerPerson, 9400);
-    assert.deepEqual(pick(result, 'commonShare'), [7467, 3200, 7467, 7466]);
+    assert.deepEqual(pick(result, 'commonShare'), [7359, 3525, 7358, 7358]);
     assert.deepEqual(pick(result, 'liftShare'), [3000, 3000, 3000, 3000]);
-    assert.deepEqual(pick(result, 'due'), [10467, 6200, 10467, 10466]);
+    assert.deepEqual(pick(result, 'due'), [10359, 6525, 10358, 10358]);
   });
 
   test('自家用車提供者の定額割引', () => {
@@ -268,7 +307,7 @@ describe('calculateSettlement（精算）', () => {
         count: 4,
         owners: [2],
         mode: HALF,
-        expenses: [[14000, 2], [9000, 2], [1000, 1], [800, 1], [800, 3]],
+        expenses: [[14000, 2, true], [9000, 2, true], [1000, 1, false], [800, 1, false], [800, 3, false]],
         unitPrice: 6000,
         buyer: 1,
         organizer: 1,
@@ -278,11 +317,11 @@ describe('calculateSettlement（精算）', () => {
     // 佐藤（m1）はリフト券 24000 円、駐車場代、保険を立て替え、会社補助 12000 円を後日受け取る。
     assert.deepEqual(pick(result, 'paid'), [25800, 23000, 800, 0]);
     assert.deepEqual(pick(result, 'subsidyReceivable'), [12000, 0, 0, 0]);
-    assert.deepEqual(pick(result, 'balance'), [3333, 16800, -9667, -10466]);
+    assert.deepEqual(pick(result, 'balance'), [3441, 16475, -9558, -10358]);
     assert.deepEqual(result.transfers, [
-      { fromId: 'm4', toId: 'm2', amount: 10466 },
-      { fromId: 'm3', toId: 'm2', amount: 6334 },
-      { fromId: 'm3', toId: 'm1', amount: 3333 },
+      { fromId: 'm4', toId: 'm2', amount: 10358 },
+      { fromId: 'm3', toId: 'm2', amount: 6117 },
+      { fromId: 'm3', toId: 'm1', amount: 3441 },
     ]);
   });
 
@@ -368,6 +407,68 @@ describe('calculateSettlement（精算）', () => {
     const result = calculateSettlement(makeInput({ count: 4, unitPrice: 6000, buyer: 1, organizer: 3 }));
     assertInvariants(result);
     assert.deepEqual(pick(result, 'subsidyReceivable'), [0, 0, 12000, 0]);
+  });
+});
+
+describe('calculateSettlement（割引の対象は交通費）', () => {
+  test('割引の対象は交通費だけで、それ以外の共通費用は全員で均等に分ける', () => {
+    // 交通費 12000 円（m2 が立替）、それ以外 4000 円（m1 が立替）。m2 が提供者で全額免除。
+    const result = calculateSettlement(
+      makeInput({ count: 4, owners: [2], mode: FULL, expenses: [[12000, 2, true], [4000, 1, false]] }),
+    );
+    assertInvariants(result);
+    assert.equal(result.commonTotal, 16000);
+    assert.equal(result.transportTotal, 12000);
+    assert.deepEqual(pick(result, 'commonShare'), [5000, 1000, 5000, 5000]);
+    assert.deepEqual(pick(result, 'paid'), [4000, 12000, 0, 0]);
+    assert.deepEqual(pick(result, 'balance'), [-1000, 11000, -5000, -5000]);
+  });
+
+  test('交通費に指定した費用がなければ、提供者がいても均等割りになる', () => {
+    for (const mode of [FULL, HALF, FIXED]) {
+      const result = calculateSettlement(
+        makeInput({ count: 4, owners: [2], mode, fixedAmount: 2000, expenses: [[12000, 2, false]] }),
+      );
+      assertInvariants(result);
+      assert.equal(result.transportTotal, 0);
+      assert.deepEqual(pick(result, 'commonShare'), [3000, 3000, 3000, 3000]);
+    }
+  });
+
+  test('定額割引は交通費の均等負担額を上限とする', () => {
+    const result = calculateSettlement(
+      makeInput({
+        count: 4,
+        owners: [1],
+        mode: FIXED,
+        fixedAmount: 5000,
+        expenses: [[8000, 1, true], [8000, 2, false]],
+      }),
+    );
+    assertInvariants(result);
+    assert.deepEqual(pick(result, 'commonShare'), [2000, 4667, 4667, 4666]);
+  });
+
+  test('金額が 0 円の交通費だけなら均等割りになる', () => {
+    const result = calculateSettlement(
+      makeInput({ count: 3, owners: [1], mode: FULL, expenses: [[0, 1, true], [9000, 2, false]] }),
+    );
+    assertInvariants(result);
+    assert.equal(result.transportTotal, 0);
+    assert.deepEqual(pick(result, 'commonShare'), [3000, 3000, 3000]);
+  });
+
+  test('交通費の指定は true のときだけ有効とし、それ以外の値は交通費にしない', () => {
+    for (const isTransport of [undefined, null, 'true', 1, {}, false]) {
+      const result = calculateSettlement({
+        members: [{ id: 'm1' }, { id: 'm2', isCarOwner: true }, { id: 'm3' }],
+        carDiscount: { mode: FULL },
+        expenses: [{ amount: 9000, payerId: 'm2', isTransport }],
+      });
+      assertInvariants(result);
+      assert.equal(result.transportTotal, 0, `isTransport: ${String(isTransport)}`);
+      assert.deepEqual(pick(result, 'commonShare'), [3000, 3000, 3000]);
+    }
   });
 });
 
@@ -490,6 +591,7 @@ describe('不変条件（乱数で作った入力）', () => {
       const expenses = Array.from({ length: int(0, 8) }, () => [
         random() < 0.1 ? 0 : random() < 0.6 ? int(1, 300) * 100 : int(1, 2_000_000),
         int(1, count),
+        random() < 0.6,
       ]);
       const input = makeInput({
         count,
@@ -529,7 +631,11 @@ describe('不変条件（乱数で作った入力）', () => {
       const someone = () => (random() < 0.2 || count === 0 ? [null, undefined, 'zz'][int(0, 2)] : ids[int(0, count - 1)]);
       const result = calculateSettlement({
         members: ids.map((id) => ({ id, isCarOwner: random() < 0.3 })),
-        expenses: Array.from({ length: int(0, 6) }, () => ({ amount: amount(), payerId: someone() })),
+        expenses: Array.from({ length: int(0, 6) }, () => ({
+          amount: amount(),
+          payerId: someone(),
+          isTransport: [true, false, undefined, 'x'][int(0, 3)],
+        })),
         carDiscount: { mode: random() < 0.2 ? 'bogus' : MODES[int(0, 3)], fixedAmount: amount() },
         lift: { unitPrice: amount(), buyerId: someone() },
         organizerId: someone(),
@@ -548,7 +654,7 @@ describe('docs/calculation.md の計算例', () => {
         owners: [2],
         mode,
         fixedAmount,
-        expenses: [[14000, 2], [9000, 2], [1000, 1], [800, 1], [800, 3]],
+        expenses: [[14000, 2, true], [9000, 2, true], [1000, 1, false], [800, 1, false], [800, 3, false]],
         unitPrice: 6000,
         buyer: 1,
         organizer: 1,
@@ -558,13 +664,13 @@ describe('docs/calculation.md の計算例', () => {
   test('例2 全額免除', () => {
     const result = sample(FULL);
     assertInvariants(result);
-    assert.deepEqual(pick(result, 'commonShare'), [8534, 0, 8533, 8533]);
-    assert.deepEqual(pick(result, 'due'), [11534, 3000, 11533, 11533]);
-    assert.deepEqual(pick(result, 'balance'), [2266, 20000, -10733, -11533]);
+    assert.deepEqual(pick(result, 'commonShare'), [8317, 650, 8317, 8316]);
+    assert.deepEqual(pick(result, 'due'), [11317, 3650, 11317, 11316]);
+    assert.deepEqual(pick(result, 'balance'), [2483, 19350, -10517, -11316]);
     assert.deepEqual(result.transfers, [
-      { fromId: 'm4', toId: 'm2', amount: 11533 },
-      { fromId: 'm3', toId: 'm2', amount: 8467 },
-      { fromId: 'm3', toId: 'm1', amount: 2266 },
+      { fromId: 'm4', toId: 'm2', amount: 11316 },
+      { fromId: 'm3', toId: 'm2', amount: 8034 },
+      { fromId: 'm3', toId: 'm1', amount: 2483 },
     ]);
   });
 
@@ -576,11 +682,30 @@ describe('docs/calculation.md の計算例', () => {
     assert.deepEqual(pick(result, 'balance'), [3400, 16600, -9600, -10400]);
   });
 
-  test('例4 均等負担額を超える定額割引', () => {
+  test('例4 交通費の均等負担額を超える定額割引', () => {
     assert.deepEqual(sample(FIXED, 10000), sample(FULL));
   });
 
-  test('例5 複数の自家用車提供者', () => {
+  test('例5 交通費に指定する費用を増やした場合', () => {
+    // 駐車場代 1000 円も交通費にする。D が例3と同じ 3000 円になり、個人別の金額も例3と一致する。
+    const result = calculateSettlement(
+      makeInput({
+        count: 4,
+        owners: [2],
+        mode: HALF,
+        expenses: [[14000, 2, true], [9000, 2, true], [1000, 1, true], [800, 1, false], [800, 3, false]],
+        unitPrice: 6000,
+        buyer: 1,
+        organizer: 1,
+      }),
+    );
+    assertInvariants(result);
+    assert.equal(result.transportTotal, 24000);
+    assert.deepEqual(pick(result, 'commonShare'), pick(sample(FIXED, 3000), 'commonShare'));
+    assert.deepEqual(pick(result, 'balance'), [3400, 16600, -9600, -10400]);
+  });
+
+  test('例6 複数の自家用車提供者', () => {
     const result = calculateSettlement(
       makeInput({ count: 5, owners: [1, 2], mode: HALF, expenses: [[12000, 1], [8000, 2]] }),
     );
