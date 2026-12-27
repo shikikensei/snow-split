@@ -30,9 +30,10 @@ describe('buildShareText（LINE 用の文面）', () => {
         '高橋　¥10,358',
         '',
         '【当日の送金】',
-        '高橋 → 鈴木　¥10,358',
-        '田中 → 鈴木　¥6,117',
-        '田中 → 佐藤　¥3,441',
+        '高橋 → 鈴木　¥10,400',
+        '田中 → 鈴木　¥6,100',
+        '田中 → 佐藤　¥3,400',
+        '※送金額は100円単位にそろえています',
         '',
         '後日 佐藤が会社補助 ¥12,000 を受領予定（精算に反映済み）',
       ].join('\n'),
@@ -77,6 +78,21 @@ describe('buildShareText（LINE 用の文面）', () => {
     assert.ok(text.includes('共通費用　¥3,000'));
     assert.ok(text.includes('参加者1　¥1,500'));
     assert.ok(text.includes('参加者2 → 参加者1　¥1,500'));
+  });
+
+  test('精算金額が 100 円単位なら、送金額をそろえた旨の注記を出さない', () => {
+    let trip = createBlankTrip();
+    trip = updateExpense(trip, 'e1', { amount: 5000 });
+    assert.ok(!share(trip).includes('100円単位'));
+  });
+
+  test('そろえた結果、送金がなくなった場合は「送金なし」の後に注記を出す', () => {
+    // 60 円を 2 人で分けると 1 人 30 円。支払 30 円は 100 円単位にそろえると 0 円になる。
+    let trip = createBlankTrip();
+    trip = updateExpense(trip, 'e1', { amount: 60 });
+    const text = share(trip);
+    assert.ok(text.includes('参加者1　¥30'));
+    assert.ok(text.endsWith('【当日の送金】\n送金なし\n※送金額は100円単位にそろえています'));
   });
 
   test('金額が 0 円の費用は内訳に出さない', () => {

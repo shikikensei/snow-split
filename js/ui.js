@@ -8,7 +8,7 @@
  * 操作はイベント委譲で受け取る。ボタンは data-action、入力欄は data-field で役割を示す。
  */
 
-import { calculateSettlement, DISCOUNT_MODES, ISSUES, SUBSIDY_PERCENT } from './calculator.js';
+import { calculateSettlement, DISCOUNT_MODES, ISSUES, SUBSIDY_PERCENT, TRANSFER_UNIT } from './calculator.js';
 import { formatNumber, formatYen } from './format.js';
 import { buildShareText } from './share.js';
 import {
@@ -55,6 +55,12 @@ const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&
 const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ESCAPES[char]);
 
 const pair = (label, value) => `<div class="pair"><span>${label}</span><b>${value}</b></div>`;
+
+/** 精算金額の表示。プラスは受取、マイナスは支払いとして書く。 */
+const signedYen = (amount) => `${amount > 0 ? '受取 ' : amount < 0 ? '支払 ' : ''}${formatYen(Math.abs(amount))}`;
+
+/** 送金額をそろえる単位の表示（「100円単位」）。 */
+const UNIT_TEXT = `${formatNumber(TRANSFER_UNIT)}円単位`;
 
 /**
  * 画面を組み立て、操作を受け付ける。
@@ -175,7 +181,7 @@ export function mountApp({ trip: initialTrip, persist }) {
   function renderResult(savedText) {
     const names = displayNames(trip);
     const nameOf = (id) => names[trip.members.findIndex((member) => member.id === id)];
-    const { members, transfers, subsidy } = settlement;
+    const { members, transfers, subsidy, isRounded } = settlement;
     const error = findErrorMessage();
 
     let transferBody;
@@ -188,11 +194,13 @@ export function mountApp({ trip: initialTrip, persist }) {
             `<div class="pay"><span>${esc(nameOf(fromId))}</span><span class="arrow">→</span><span>${esc(nameOf(toId))}</span><b>${formatYen(amount)}</b></div>`,
         )
         .join('');
+      // そろえて金額が変わった人がいるときだけ、その旨を出す。
+      const rounding = isRounded ? `<p class="muted">送金額は${UNIT_TEXT}にそろえています。</p>` : '';
       const hint =
         subsidy > 0
           ? `<div class="hint">後日、${esc(nameOf(trip.organizerId))}が会社補助 <b>${formatYen(subsidy)}</b> を受領します。上の送金額に反映済みです。</div>`
           : '';
-      transferBody = `${rows || '<p>送金はありません</p>'}${hint}<button class="primary" type="button" data-action="copy-share">${icon('copy')}　LINE用にコピー</button>`;
+      transferBody = `${rows || '<p>送金はありません</p>'}${rounding}${hint}<button class="primary" type="button" data-action="copy-share">${icon('copy')}　LINE用にコピー</button>`;
     }
 
     const dueRows = members
@@ -202,17 +210,17 @@ export function mountApp({ trip: initialTrip, persist }) {
       )
       .join('');
     const balanceRows = members
-      .map((member, i) => {
-        const direction = member.balance > 0 ? '受取 ' : member.balance < 0 ? '支払 ' : '';
-        return `<tr><td>${esc(names[i])}</td><td>${formatYen(member.paid)}</td><td>${direction}${formatYen(Math.abs(member.balance))}</td></tr>`;
-      })
+      .map(
+        (member, i) =>
+          `<tr><td>${esc(names[i])}</td><td>${formatYen(member.paid)}</td><td>${signedYen(member.balance)}</td><td><b>${signedYen(member.roundedBalance)}</b></td></tr>`,
+      )
       .join('');
     // 描き直す前の開閉状態を引き継ぐ。入力不備で明細を出していない間は、直前の状態を保つ。
     const currentDetails = els.result.querySelector('details');
     if (currentDetails) detailsOpen = currentDetails.open;
     const details = error
       ? ''
-      : `<details${detailsOpen ? ' open' : ''}><summary>立替額と当日の精算額を見る</summary><table><tr><th>名前</th><th>立替額</th><th>受取／支払</th></tr>${balanceRows}</table></details>`;
+      : `<details${detailsOpen ? ' open' : ''}><summary>立替額と当日の精算額を見る</summary><table><tr><th>名前</th><th>立替額</th><th>精算額</th><th>${UNIT_TEXT}</th></tr>${balanceRows}</table><p class="muted">${UNIT_TEXT}の列は、精算額を四捨五入し、受取と支払の合計が一致するように調整した金額です。精算額が同じ人は、できるだけ同じ金額にしています。精算額との差は、1人あたり${formatNumber(TRANSFER_UNIT)}円未満です。</p></details>`;
 
     els.result.innerHTML = `<section><h2>${icon('pay')}当日の送金<small>${error ? '入力待ち' : `${transfers.length}件`}</small></h2>${transferBody}</section><section><h2>${icon('bill')}個人別の負担額</h2><table><tr><th>名前</th><th>共通費用</th><th>リフト券</th><th>合計</th></tr>${dueRows}</table><p class="muted">1円未満の端数は小数部分が大きい人から順に配分し、同率なら登録順とします。</p>${details}</section><div class="muted foot">${savedText} ・ このブラウザのみ</div>`;
     els.jump.textContent = `${error ? '入力を確認' : `送金 ${transfers.length}件　精算結果を見る`} ↓`;

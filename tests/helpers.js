@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 
+import { TRANSFER_UNIT } from '../js/calculator.js';
+
 export const sum = (values) => values.reduce((total, value) => total + value, 0);
 
 /**
@@ -56,8 +58,10 @@ export function mulberry32(seed) {
  * - 個人別負担額がマイナスにならない
  * - 個人別負担額の合計が補助適用後の総額と一致する
  * - 精算を確定できた場合、個人別精算金額の総和が 0 円になる
- * - 送金総額と受取総額が一致する
- * - 提案された送金を実行すると全員の精算残高が 0 円になる
+ * - 100 円単位にそろえた精算金額も総和が 0 円で、そろえる前との差は 1 人あたり 100 円未満になる
+ * - 精算金額の大小は、そろえた後も逆転しない
+ * - 送金額は 100 円単位で、送金総額と受取総額が一致する
+ * - 提案された送金を実行すると、そろえた精算金額の残高が全員 0 円になる
  *
  * @param {import('../js/calculator.js').Settlement} result
  */
@@ -74,7 +78,7 @@ export function assertInvariants(result) {
     result.liftNet,
     result.grandTotal,
     result.averagePerPerson,
-    ...members.flatMap((m) => [m.commonShare, m.liftShare, m.due, m.paid, m.subsidyReceivable, m.balance]),
+    ...members.flatMap((m) => [m.commonShare, m.liftShare, m.due, m.paid, m.subsidyReceivable, m.balance, m.roundedBalance]),
     ...transfers.map((transfer) => transfer.amount),
   ];
   for (const amount of amounts) {
@@ -86,6 +90,7 @@ export function assertInvariants(result) {
   assert.equal(result.liftNet, result.liftGross - result.subsidy);
   assert.equal(result.grandTotal, result.commonTotal + result.liftNet);
   assert.equal(result.isComplete, result.issues.length === 0);
+  assert.equal(result.isRounded, members.some((m) => m.roundedBalance !== m.balance));
 
   for (const member of members) {
     assert.ok(member.commonShare >= 0, '共通費用の負担額がマイナス');
@@ -104,14 +109,31 @@ export function assertInvariants(result) {
 
   if (!result.isComplete) {
     assert.deepEqual(transfers, [], '精算を確定できないときは送金を提案しない');
+    for (const member of members) {
+      assert.equal(member.roundedBalance, member.balance, '精算を確定できないときは精算金額をそろえない');
+    }
     return;
   }
 
   assert.equal(sum(members.map((m) => m.balance)), 0, '精算金額の総和');
 
-  const rest = new Map(members.map((m) => [m.id, m.balance]));
+  // 100 円単位にそろえた精算金額
+  assert.equal(sum(members.map((m) => m.roundedBalance)), 0, 'そろえた精算金額の総和');
+  for (const member of members) {
+    const { id, balance, roundedBalance } = member;
+    assert.equal(Math.abs(roundedBalance) % TRANSFER_UNIT, 0, `${id} のそろえた精算金額が 100 円単位でない`);
+    assert.ok(Math.abs(roundedBalance - balance) < TRANSFER_UNIT, `${id} のそろえる前との差が 100 円以上`);
+    assert.ok(Math.sign(roundedBalance) === 0 || Math.sign(roundedBalance) === Math.sign(balance), `${id} の受取と支払が入れ替わった`);
+    if (Math.abs(balance) % TRANSFER_UNIT === 0) assert.equal(roundedBalance, balance, `${id} は 100 円単位なのに金額が変わった`);
+    for (const other of members) {
+      assert.ok(!(balance < other.balance && roundedBalance > other.roundedBalance), `${id} と ${other.id} の大小が逆転した`);
+    }
+  }
+
+  const rest = new Map(members.map((m) => [m.id, m.roundedBalance]));
   for (const { fromId, toId, amount } of transfers) {
     assert.ok(amount > 0, '送金額は 1 円以上');
+    assert.equal(amount % TRANSFER_UNIT, 0, '送金額は 100 円単位');
     assert.notEqual(fromId, toId, '自分自身への送金はない');
     assert.ok(rest.has(fromId) && rest.has(toId), '送金元と送金先は参加者');
     rest.set(fromId, rest.get(fromId) + amount);
@@ -122,11 +144,11 @@ export function assertInvariants(result) {
   }
 
   const transferTotal = sum(transfers.map((transfer) => transfer.amount));
-  const receivable = sum(members.filter((m) => m.balance > 0).map((m) => m.balance));
-  const payable = sum(members.filter((m) => m.balance < 0).map((m) => -m.balance));
+  const receivable = sum(members.filter((m) => m.roundedBalance > 0).map((m) => m.roundedBalance));
+  const payable = sum(members.filter((m) => m.roundedBalance < 0).map((m) => -m.roundedBalance));
   assert.equal(transferTotal, payable, '送金総額は支払側の合計に等しい');
   assert.equal(transferTotal, receivable, '送金総額は受取側の合計に等しい');
 
-  const unsettled = members.filter((m) => m.balance !== 0).length;
-  assert.ok(transfers.length <= Math.max(0, unsettled - 1), '送金件数は残高が 0 でない人数 − 1 以下');
+  const unsettled = members.filter((m) => m.roundedBalance !== 0).length;
+  assert.ok(transfers.length <= Math.max(0, unsettled - 1), '送金件数は、そろえた精算金額が 0 でない人数 − 1 以下');
 }

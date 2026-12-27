@@ -54,9 +54,9 @@ describe('初期データ', () => {
     assert.equal(result.transportTotal, 23000);
     assert.deepEqual(pick(result, 'due'), [10359, 6525, 10358, 10358]);
     assert.deepEqual(result.transfers, [
-      { fromId: 'm4', toId: 'm2', amount: 10358 },
-      { fromId: 'm3', toId: 'm2', amount: 6117 },
-      { fromId: 'm3', toId: 'm1', amount: 3441 },
+      { fromId: 'm4', toId: 'm2', amount: 10400 },
+      { fromId: 'm3', toId: 'm2', amount: 6100 },
+      { fromId: 'm3', toId: 'm1', amount: 3400 },
     ]);
   });
 

@@ -4,6 +4,7 @@
  * DOM、localStorage、日時、乱数に依存しない純粋関数だけを置く。
  * 金額は 1 円単位の整数で扱う。割り算の結果は「分子と共通分母」の整数の組で持ち、
  * 最大剰余法で整数にするため、途中の計算に小数を使わない。
+ * 個人別の負担額と精算金額は 1 円単位で求め、送金は、精算金額を 100 円単位にそろえた金額から作る。
  * 計算式と計算例は docs/calculation.md にある。
  */
 
@@ -12,6 +13,9 @@ export const SUBSIDY_PERCENT = 50;
 
 /** 1 件の金額の上限（円）。画面の入力欄は 8 桁まで受け付ける。 */
 export const MAX_AMOUNT = 99_999_999;
+
+/** 送金額をそろえる単位（円）。精算金額をこの単位にそろえてから送金を作る。 */
+export const TRANSFER_UNIT = 100;
 
 /** 自家用車提供者の負担軽減ルール。 */
 export const DISCOUNT_MODES = Object.freeze({
@@ -47,7 +51,9 @@ export const ISSUES = Object.freeze({
  * @property {number} due 最終負担額（commonShare + liftShare）
  * @property {number} paid 立替総額
  * @property {number} subsidyReceivable 会社補助金の受取予定額（幹事だけが 0 以外）
- * @property {number} balance 精算金額。プラスは受取、マイナスは支払い
+ * @property {number} balance 精算金額（1 円単位）。プラスは受取、マイナスは支払い
+ * @property {number} roundedBalance 精算金額を TRANSFER_UNIT 円単位にそろえた金額。送金はこの金額から作る。
+ *   精算を確定できない場合は、そろえずに balance と同じ値にする
  */
 
 /**
@@ -62,7 +68,8 @@ export const ISSUES = Object.freeze({
  * @property {number} grandTotal 補助適用後の総額（C + L − S）
  * @property {number} averagePerPerson 1 人あたりの平均負担額（四捨五入）
  * @property {MemberSettlement[]} members 個人別の結果（登録順）
- * @property {{ fromId: string, toId: string, amount: number }[]} transfers 送金の提案
+ * @property {{ fromId: string, toId: string, amount: number }[]} transfers 送金の提案。金額は TRANSFER_UNIT 円単位
+ * @property {boolean} isRounded そろえたことで精算金額が変わった参加者がいるか
  * @property {string[]} issues 精算を確定できない理由（ISSUES の値）
  * @property {boolean} isComplete issues が空で、transfers を算出できたか
  */
@@ -167,6 +174,102 @@ export function splitCommonCost(total, transportTotal, ownerFlags, mode, fixedAm
 }
 
 /**
+ * 精算金額を unit 円単位にそろえる。合計は 0 のまま変えない。
+ *
+ * 精算金額を「unit の倍数に切り捨てた金額」と「端数」（0 以上 unit 未満）に分け、端数の合計 ÷ unit 人に
+ * unit 円を足す。切り捨て後の金額は、元の金額以下で最大の unit の倍数とする（unit が 100 のとき、
+ * 受取 3441 円は 3400 円、支払 9558 円は 9600 円）。どの人も、そろえる前との差は unit 円未満になる。
+ * unit の倍数の金額は変わらず、受取と支払いは入れ替わらない。
+ *
+ * unit 円を足す人は、次の条件を上から順に優先して選ぶ。
+ *
+ * 1. 切り捨て後の金額が同じ人の間では、端数の大きい人から足す。精算金額の大小は、そろえた後も逆転しない。
+ * 2. 精算金額が同じ人は、全員に足すか、全員に足さないかのどちらかにする。そうできない組の数を最小にする。
+ * 3. 足す人の端数の合計を最大にする。そろえる前との差の絶対値の合計が最小になる。
+ * 4. 端数の大きい人、受け取る人、登録順が早い人の順に足す。
+ *
+ * 精算金額が同じ人がいなければ、端数の大きい人から順に足す最大剰余法と同じ結果になる。
+ * 各自の受取額と支払額を unit 円単位に四捨五入した金額の合計が 0 なら、四捨五入と同じ結果になる。
+ *
+ * @param {number[]} balances 精算金額（プラスは受取、マイナスは支払い）。合計は 0
+ * @param {number} unit そろえる単位（円。1 以上の整数）
+ * @returns {number[]} unit の倍数にそろえた精算金額。合計は 0
+ */
+export function roundBalances(balances, unit) {
+  // JavaScript の % は、割られる数がマイナスのとき 0 以下の値を返す。unit を足して 0 以上の端数にする。
+  const fractions = balances.map((balance) => ((balance % unit) + unit) % unit);
+  const floors = balances.map((balance, i) => balance - fractions[i]);
+  const rounded = floors.slice();
+  const count = Math.floor(sum(fractions) / unit); // unit 円を足す人数
+  if (count === 0) return rounded;
+
+  // 端数のある人を、条件 4 の順に並べる。端数がちょうど unit の半分のとき、四捨五入では受取額も支払額も
+  // 切り上がる。その結果と一致するように、端数が同じなら受け取る人を先にする。
+  const order = balances
+    .map((_, i) => i)
+    .filter((i) => fractions[i] > 0)
+    .sort((a, b) => fractions[b] - fractions[a] || Math.sign(balances[b]) - Math.sign(balances[a]) || a - b);
+
+  // 切り捨て後の金額が同じ人を、1 つの帯にまとめる。帯の中は order の順のままで、端数の大きい順に並ぶ。
+  // 帯ごとに「先頭から何人に足すか」を決めれば、条件 1 を満たす。
+  const bandOf = new Map();
+  const bands = [];
+  for (const i of order) {
+    if (!bandOf.has(floors[i])) bandOf.set(floors[i], bands.push([]) - 1);
+    bands[bandOf.get(floors[i])].push(i);
+  }
+
+  // 帯の先頭から c 人に足す場合の評価値 scores[k][c]。精算金額が同じ人の途中で切る場合に penalty を加え、
+  // 足す人の端数の合計を引く。penalty は端数の合計の上限より大きいため、評価値の合計が小さい選び方ほど、
+  // 分かれる組が少なく（条件 2）、その中で端数の合計が大きい（条件 3）。
+  const penalty = count * unit;
+  const scores = bands.map((band) => {
+    let total = 0;
+    return [0].concat(
+      band.map((i, at) => {
+        total += fractions[i];
+        const splitsGroup = at + 1 < band.length && balances[band[at + 1]] === balances[i];
+        return (splitsGroup ? penalty : 0) - total;
+      }),
+    );
+  });
+
+  // 各帯で足す人数を least[k] 以上 most[k] 以下にして、合計 count 人に足す場合の、評価値の合計の最小を返す。
+  const bestScore = (least, most) => {
+    let best = new Array(count + 1).fill(Infinity);
+    best[0] = 0;
+    bands.forEach((_, k) => {
+      const next = new Array(count + 1).fill(Infinity);
+      for (let used = 0; used <= count; used++) {
+        for (let c = least[k]; c <= most[k] && used + c <= count; c++) {
+          next[used + c] = Math.min(next[used + c], best[used] + scores[k][c]);
+        }
+      }
+      best = next;
+    });
+    return best[count];
+  };
+
+  // order の順に 1 人ずつ、その人に足しても評価値の最小を保てるなら足す（条件 4）。
+  // 保てない場合は、その人と、同じ帯の後ろの人には足さない。
+  const least = bands.map(() => 0);
+  const most = bands.map((band) => band.length);
+  const optimum = bestScore(least, most);
+  for (const i of order) {
+    const k = bandOf.get(floors[i]);
+    if (least[k] === most[k]) continue;
+    least[k] += 1;
+    if (bestScore(least, most) === optimum) {
+      rounded[i] += unit;
+    } else {
+      least[k] -= 1;
+      most[k] = least[k];
+    }
+  }
+  return rounded;
+}
+
+/**
  * 精算金額から送金の組み合わせを作る。
  *
  * 支払額が最大の人から受取額が最大の人へ、どちらかの残高が 0 になる金額を送る操作を繰り返す。
@@ -195,6 +298,9 @@ export function suggestTransfers(balances) {
 
 /**
  * 走行会 1 回分の精算を計算する。
+ *
+ * 個人別の負担額と精算金額は 1 円単位で求める。送金は、精算金額を TRANSFER_UNIT 円単位に
+ * そろえた金額（roundedBalance）から作るため、送金額はすべて TRANSFER_UNIT 円単位になる。
  *
  * 金額は toYen で整数にしてから使うため、入力に不正な値があっても
  * 結果に NaN や Infinity は現れない。立替者、一括購入者、幹事が決まっておらず
@@ -259,8 +365,10 @@ export function calculateSettlement(input) {
   const due = commonShares.map((share, i) => share + liftShares[i]);
   const balances = due.map((amount, i) => paid[i] - amount - subsidyReceivable[i]);
   const isComplete = issues.size === 0;
+  // 精算を確定できない場合は、精算金額の合計が 0 にならず、合計を保ったままそろえられない。
+  const roundedBalances = isComplete ? roundBalances(balances, TRANSFER_UNIT) : balances;
   const transfers = isComplete
-    ? suggestTransfers(balances).map(({ from, to, amount }) => ({ fromId: ids[from], toId: ids[to], amount }))
+    ? suggestTransfers(roundedBalances).map(({ from, to, amount }) => ({ fromId: ids[from], toId: ids[to], amount }))
     : [];
   const grandTotal = commonTotal + liftNet;
 
@@ -282,8 +390,10 @@ export function calculateSettlement(input) {
       paid: paid[i],
       subsidyReceivable: subsidyReceivable[i],
       balance: balances[i],
+      roundedBalance: roundedBalances[i],
     })),
     transfers,
+    isRounded: roundedBalances.some((amount, i) => amount !== balances[i]),
     issues: [...issues],
     isComplete,
   };

@@ -7,10 +7,12 @@ import {
   DISCOUNT_MODES,
   ISSUES,
   MAX_AMOUNT,
+  roundBalances,
   splitCommonCost,
   splitEvenly,
   suggestTransfers,
   toYen,
+  TRANSFER_UNIT,
 } from '../js/calculator.js';
 import { assertInvariants, makeInput, mulberry32, sum } from './helpers.js';
 
@@ -70,6 +72,7 @@ describe('allocateByLargestRemainder（最大剰余法）', () => {
     assert.deepEqual(allocateByLargestRemainder(0, [0, 0], 2), [0, 0]);
     assert.deepEqual(allocateByLargestRemainder(0, [], 0), []);
   });
+
 });
 
 describe('splitEvenly（均等割り）', () => {
@@ -182,6 +185,195 @@ describe('splitCommonCost（共通費用の分担）', () => {
   });
 });
 
+describe('roundBalances（精算金額を 100 円単位にそろえる）', () => {
+  // 精算金額は、プラスが受取、マイナスが支払い。
+
+  /** 精算金額が同じなのに、そろえた金額が違う組の数。 */
+  const countSplitGroups = (balances, rounded) =>
+    new Set(balances.filter((balance, i) => balances.some((other, j) => other === balance && rounded[j] !== rounded[i]))).size;
+
+  /** そろえる前との差の絶対値の合計。 */
+  const totalDifference = (balances, rounded) => sum(rounded.map((amount, i) => Math.abs(amount - balances[i])));
+
+  /** 精算金額の大小が、そろえた後に逆転していないか。 */
+  const keepsOrder = (balances, rounded) =>
+    balances.every((balance, i) => balances.every((other, j) => !(balance < other && rounded[i] > rounded[j])));
+
+  /** 比較用。端数の大きい人から順に 100 円を足す最大剰余法（端数が同じなら、受け取る人、登録順が早い人の順）。 */
+  const roundByFractionOnly = (balances) => {
+    const fractions = balances.map((balance) => ((balance % 100) + 100) % 100);
+    const rounded = balances.map((balance, i) => balance - fractions[i]);
+    balances
+      .map((_, i) => i)
+      .sort((a, b) => fractions[b] - fractions[a] || Math.sign(balances[b]) - Math.sign(balances[a]) || a - b)
+      .slice(0, sum(fractions) / 100)
+      .forEach((i) => {
+        rounded[i] += 100;
+      });
+    return rounded;
+  };
+
+  test('送金額をそろえる単位は 100 円', () => {
+    assert.equal(TRANSFER_UNIT, 100);
+  });
+
+  test('四捨五入した金額の合計が 0 円なら、四捨五入の結果になる', () => {
+    assert.deepEqual(roundBalances([1240, -720, -520], 100), [1200, -700, -500]);
+  });
+
+  test('四捨五入した金額の合計が合わなければ、端数が 50 円に近い人から金額を入れ替える（サンプルデータ）', () => {
+    // 四捨五入は 3400、16500、−9600、−10400 で、支払いが 100 円多い。
+    // 3 人目（支払 9558 円）と 4 人目（支払 10358 円）は端数が同じで、登録順が早い 3 人目を 9500 円にする。
+    assert.deepEqual(roundBalances([3441, 16475, -9558, -10358], 100), [3400, 16500, -9500, -10400]);
+    // 四捨五入は 11700、−5800、−5800 で、受取が 100 円多い。支払 5834 円の 2 人目を 5900 円にする。
+    assert.deepEqual(roundBalances([11667, -5834, -5833], 100), [11700, -5900, -5800]);
+  });
+
+  test('100 円単位の金額は変えない', () => {
+    assert.deepEqual(roundBalances([9000, -3000, -3000, -3000], 100), [9000, -3000, -3000, -3000]);
+    assert.deepEqual(roundBalances([0, 0], 100), [0, 0]);
+    assert.deepEqual(roundBalances([0], 100), [0]);
+    assert.deepEqual(roundBalances([], 100), []);
+  });
+
+  test('端数がちょうど 50 円なら、四捨五入と同じく受取額も支払額も切り上げる', () => {
+    // 2550 円のやり取りは、どちらを先に登録していても 2600 円になる。
+    assert.deepEqual(roundBalances([2550, -2550], 100), [2600, -2600]);
+    assert.deepEqual(roundBalances([-2550, 2550], 100), [-2600, 2600]);
+    assert.deepEqual(roundBalances([-750, 750], 100), [-800, 800]);
+  });
+
+  test('端数が同じなら、受け取る人、登録順が早い人の順に、受取を多く支払を少なくする', () => {
+    // 支払 9558 円と受取 3442 円は端数がどちらも 42 円。受け取る人に 100 円を足す。
+    assert.deepEqual(roundBalances([-9558, 3442, 6116], 100), [-9600, 3500, 6100]);
+    // 端数は 84、58、58、0 円で、2 人に 100 円を足す。1 人目は端数 84 円の受取 3184 円の人。
+    // 2 人目は、端数が 58 円で並ぶ支払 1042 円と支払 2042 円のうち、登録順が早い人。
+    assert.deepEqual(roundBalances([3184, -1042, -2042, -100], 100), [3200, -1000, -2100, -100]);
+    assert.deepEqual(roundBalances([3184, -2042, -1042, -100], 100), [3200, -2000, -1100, -100]);
+  });
+
+  test('精算金額が同じ人は、同じ金額にそろえる', () => {
+    // 支払 3040 円の 2 人は、どちらも 3000 円になる。
+    // 端数の大きい順だけで選ぶと 9000、−2900、−3000、−3100 になり、2 人の支払額が 100 円違う。
+    assert.deepEqual(roundBalances([8960, -2880, -3040, -3040], 100), [8900, -2900, -3000, -3000]);
+    assert.deepEqual(roundByFractionOnly([8960, -2880, -3040, -3040]), [9000, -2900, -3000, -3100]);
+    // 支払 10358 円の 4 人は、全員 10400 円になる。合計を合わせるために、受け取る 2 人に 100 円を足す。
+    assert.deepEqual(
+      roundBalances([11420, 30012, -10358, -10358, -10358, -10358], 100),
+      [11500, 30100, -10400, -10400, -10400, -10400],
+    );
+    assert.deepEqual(roundByFractionOnly([11420, 30012, -10358, -10358, -10358, -10358]), [11400, 30000, -10300, -10300, -10400, -10400]);
+    // 支払 33 円の 2 人は、どちらも 0 円になる。
+    assert.deepEqual(roundBalances([66, -33, -33], 100), [0, 0, 0]);
+  });
+
+  test('差を全員 100 円未満にできない場合は、精算金額が同じ人でも 100 円違う金額にする', () => {
+    // 支払 3040 円の 3 人を全員 3000 円にすると受取は 9000 円で、差が 120 円になる。
+    // 登録順が早い 2 人を 3000 円、残りの 1 人を 3100 円にする。
+    assert.deepEqual(roundBalances([9120, -3040, -3040, -3040], 100), [9100, -3000, -3000, -3100]);
+    assert.deepEqual(roundBalances([5100, -2550, -2550], 100), [5100, -2500, -2600]);
+    // 4 人とも端数が 50 円で、2 人に 100 円を足す。受け取る人と、支払う人のうち登録順が最も早い人に足す。
+    assert.deepEqual(roundBalances([150, -50, -50, -50], 100), [200, 0, -100, -100]);
+    assert.deepEqual(roundBalances([-50, -50, -50, 150], 100), [0, -100, -100, 200]);
+  });
+
+  test('精算金額の大小は、そろえた後も逆転しない', () => {
+    // 支払 3090 円の 2 人を 3000 円、支払 3040 円の 3 人を 3100 円にすれば、同じ金額の人は分かれない。
+    // その選び方は支払額の大小が逆転するため選ばず、支払 3040 円の 3 人のうち 2 人を 3000 円にする。
+    assert.deepEqual(
+      roundBalances([15300, -3040, -3040, -3040, -3090, -3090], 100),
+      [15300, -3000, -3000, -3100, -3100, -3100],
+    );
+  });
+
+  test('100 円に満たない金額は 0 円か 100 円になる', () => {
+    assert.deepEqual(roundBalances([30, -10, -20], 100), [0, 0, 0]);
+    assert.deepEqual(roundBalances([90, -30, -60], 100), [100, 0, -100]);
+  });
+
+  test('そろえる単位を変えられる', () => {
+    const balances = [3441, 16475, -9558, -10358];
+    assert.deepEqual(roundBalances(balances, 1), balances);
+    assert.deepEqual(roundBalances(balances, 10), [3440, 16480, -9560, -10360]);
+    assert.deepEqual(roundBalances(balances, 1000), [3000, 17000, -10000, -10000]);
+  });
+
+  test('引数の配列を書き換えない', () => {
+    const balances = [3441, 16475, -9558, -10358];
+    roundBalances(balances, 100);
+    assert.deepEqual(balances, [3441, 16475, -9558, -10358]);
+  });
+
+  describe('乱数で作った精算金額', () => {
+    /** 合計が 0 円になる精算金額を作る。sameAmounts が true のときは、同じ金額の人が出やすくする。 */
+    const makeBalances = (random, maxCount, sameAmounts) => {
+      const int = (min, max) => min + Math.floor(random() * (max - min + 1));
+      const step = [1, 1, 10, 50][int(0, 3)];
+      const pool = Array.from({ length: int(1, 3) }, () => int(-120, 120) * step);
+      const balances = Array.from({ length: int(0, maxCount - 1) }, () =>
+        sameAmounts && random() < 0.6 ? pool[int(0, pool.length - 1)] : int(-12000, 12000) * step,
+      );
+      balances.push(0 - sum(balances));
+      return balances;
+    };
+
+    test('20000 件で、合計、単位、差の上限、大小の順序を保つ', () => {
+      const random = mulberry32(100);
+      for (let n = 0; n < 20000; n++) {
+        const balances = makeBalances(random, 12, n % 2 === 0);
+        const rounded = roundBalances(balances, 100);
+        assert.equal(sum(rounded), 0, '合計は 0 円のまま');
+        rounded.forEach((amount, i) => {
+          assert.ok(Number.isSafeInteger(amount) && Math.abs(amount) % 100 === 0, '100 円単位の整数');
+          assert.ok(Math.abs(amount - balances[i]) < 100, 'そろえる前との差は 100 円未満');
+          assert.ok(amount === 0 || Math.sign(amount) === Math.sign(balances[i]), '受取と支払は入れ替わらない');
+        });
+        assert.ok(keepsOrder(balances, rounded), '精算金額の大小は逆転しない');
+
+        // 受取額と支払額をそれぞれ四捨五入した金額の合計が 0 円なら、四捨五入と一致する。
+        const nearest = balances.map((balance) => Math.sign(balance) * Math.round(Math.abs(balance) / 100) * 100);
+        if (sum(nearest) === 0) {
+          assert.ok(rounded.every((amount, i) => amount === nearest[i]), '四捨五入と一致する');
+        }
+
+        // 端数の大きい順だけで選ぶ場合より、金額が分かれる組は増えない。
+        assert.ok(countSplitGroups(balances, rounded) <= countSplitGroups(balances, roundByFractionOnly(balances)));
+      }
+    });
+
+    test('精算金額が同じ人がいない 5000 件で、端数の大きい人から順に足した結果と一致する', () => {
+      const random = mulberry32(200);
+      let checked = 0;
+      while (checked < 5000) {
+        const balances = makeBalances(random, 12, false);
+        if (new Set(balances).size !== balances.length) continue;
+        assert.deepEqual(roundBalances(balances, 100), roundByFractionOnly(balances));
+        checked += 1;
+      }
+    });
+
+    test('7 人以下の 3000 件で、全探索した最良の選び方と、分かれる組の数と差の合計が一致する', () => {
+      const random = mulberry32(300);
+      for (let n = 0; n < 3000; n++) {
+        const balances = makeBalances(random, 7, true);
+        const floors = balances.map((balance) => Math.floor(balance / 100) * 100);
+        // 各自を「切り捨て」か「切り捨て + 100 円」にする全部の組み合わせから、合計が 0 円で、差が全員 100 円未満で、
+        // 大小が逆転しないものを選び、分かれる組の数が最小、その中で差の合計が最小のものを探す。
+        let best = null;
+        for (let mask = 0; mask < 2 ** balances.length; mask++) {
+          const candidate = floors.map((floor, i) => floor + ((mask >> i) & 1 ? 100 : 0));
+          if (sum(candidate) !== 0 || candidate.some((amount, i) => Math.abs(amount - balances[i]) >= 100)) continue;
+          if (!keepsOrder(balances, candidate)) continue;
+          const key = [countSplitGroups(balances, candidate), totalDifference(balances, candidate)];
+          if (best === null || key[0] < best[0] || (key[0] === best[0] && key[1] < best[1])) best = key;
+        }
+        const rounded = roundBalances(balances, 100);
+        assert.deepEqual([countSplitGroups(balances, rounded), totalDifference(balances, rounded)], best, JSON.stringify(balances));
+      }
+    });
+  });
+});
+
 describe('suggestTransfers（送金の提案）', () => {
   test('支払額が最大の人から受取額が最大の人へ送る', () => {
     assert.deepEqual(suggestTransfers([3333, 16800, -9667, -10466]), [
@@ -220,6 +412,7 @@ describe('calculateSettlement（精算）', () => {
     assert.equal(result.averagePerPerson, 3000);
     assert.deepEqual(pick(result, 'due'), [3000, 3000, 3000, 3000]);
     assert.deepEqual(pick(result, 'balance'), [9000, -3000, -3000, -3000]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [9000, -3000, -3000, -3000]);
     assert.deepEqual(result.transfers, [
       { fromId: 'm2', toId: 'm1', amount: 3000 },
       { fromId: 'm3', toId: 'm1', amount: 3000 },
@@ -290,6 +483,7 @@ describe('calculateSettlement（精算）', () => {
     assert.equal(result.carOwnerCount, 2);
     assert.deepEqual(pick(result, 'commonShare'), [2000, 2000, 5334, 5333, 5333]);
     assert.deepEqual(pick(result, 'balance'), [10000, 6000, -5334, -5333, -5333]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [10000, 6000, -5400, -5300, -5300]);
   });
 
   test('全員が自家用車提供者の場合は均等割りになる', () => {
@@ -318,10 +512,12 @@ describe('calculateSettlement（精算）', () => {
     assert.deepEqual(pick(result, 'paid'), [25800, 23000, 800, 0]);
     assert.deepEqual(pick(result, 'subsidyReceivable'), [12000, 0, 0, 0]);
     assert.deepEqual(pick(result, 'balance'), [3441, 16475, -9558, -10358]);
+    // 送金は、精算金額を 100 円単位にそろえた金額から作る。
+    assert.deepEqual(pick(result, 'roundedBalance'), [3400, 16500, -9500, -10400]);
     assert.deepEqual(result.transfers, [
-      { fromId: 'm4', toId: 'm2', amount: 10358 },
-      { fromId: 'm3', toId: 'm2', amount: 6117 },
-      { fromId: 'm3', toId: 'm1', amount: 3441 },
+      { fromId: 'm4', toId: 'm2', amount: 10400 },
+      { fromId: 'm3', toId: 'm2', amount: 6100 },
+      { fromId: 'm3', toId: 'm1', amount: 3400 },
     ]);
   });
 
@@ -369,6 +565,11 @@ describe('calculateSettlement（精算）', () => {
     assert.equal(result.grandTotal, 17502);
     assert.equal(result.averagePerPerson, 5834);
     assert.deepEqual(pick(result, 'balance'), [11667, -5834, -5833]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [11700, -5900, -5800]);
+    assert.deepEqual(result.transfers, [
+      { fromId: 'm2', toId: 'm1', amount: 5900 },
+      { fromId: 'm3', toId: 'm1', amount: 5800 },
+    ]);
   });
 
   test('参加者が 1 人の場合は全額を本人が負担し、送金は発生しない', () => {
@@ -469,6 +670,98 @@ describe('calculateSettlement（割引の対象は交通費）', () => {
       assert.equal(result.transportTotal, 0, `isTransport: ${String(isTransport)}`);
       assert.deepEqual(pick(result, 'commonShare'), [3000, 3000, 3000]);
     }
+  });
+});
+
+describe('calculateSettlement（送金額を 100 円単位にそろえる）', () => {
+  const sampleInput = () =>
+    makeInput({
+      count: 4,
+      owners: [2],
+      mode: HALF,
+      expenses: [[14000, 2, true], [9000, 2, true], [1000, 1, false], [800, 1, false], [800, 3, false]],
+      unitPrice: 6000,
+      buyer: 1,
+      organizer: 1,
+    });
+
+  test('送金額はすべて 100 円単位になり、個人別の負担額は 1 円単位のまま変わらない', () => {
+    const result = calculateSettlement(sampleInput());
+    assertInvariants(result);
+    assert.deepEqual(pick(result, 'due'), [10359, 6525, 10358, 10358]);
+    assert.deepEqual(pick(result, 'balance'), [3441, 16475, -9558, -10358]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [3400, 16500, -9500, -10400]);
+    assert.deepEqual(result.transfers.map((transfer) => transfer.amount), [10400, 6100, 3400]);
+    assert.equal(result.isRounded, true);
+  });
+
+  test('精算金額が 100 円単位なら、そろえた金額は精算金額と同じになる', () => {
+    const result = calculateSettlement(makeInput({ count: 4, owners: [1], mode: FIXED, fixedAmount: 1500, expenses: [[12000, 1]] }));
+    assertInvariants(result);
+    assert.deepEqual(pick(result, 'balance'), [10500, -3500, -3500, -3500]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [10500, -3500, -3500, -3500]);
+    assert.deepEqual(result.transfers.map((transfer) => transfer.amount), [3500, 3500, 3500]);
+    assert.equal(result.isRounded, false);
+  });
+
+  test('精算金額が同じ参加者は、同じ送金額にそろえる', () => {
+    // 12160 円を 4 人で分けると 1 人 3040 円。m3 と m4 の精算金額はどちらも −3040 円になる。
+    const result = calculateSettlement(makeInput({ count: 4, expenses: [[12000, 1, false], [160, 2, false]] }));
+    assertInvariants(result);
+    assert.deepEqual(pick(result, 'balance'), [8960, -2880, -3040, -3040]);
+    // 端数は 60、20、60、60 円で、2 人に 100 円を足す。m3 と m4 の両方に足し、どちらも 3000 円にする。
+    assert.deepEqual(pick(result, 'roundedBalance'), [8900, -2900, -3000, -3000]);
+    assert.deepEqual(result.transfers, [
+      { fromId: 'm3', toId: 'm1', amount: 3000 },
+      { fromId: 'm4', toId: 'm1', amount: 3000 },
+      { fromId: 'm2', toId: 'm1', amount: 2900 },
+    ]);
+  });
+
+  test('差を全員 100 円未満にできない場合は、精算金額が同じ参加者でも送金額が 100 円違う', () => {
+    // 12160 円を m1 が 1 人で立て替えた場合。m2、m3、m4 の精算金額はどれも −3040 円になる。
+    const result = calculateSettlement(makeInput({ count: 4, expenses: [[12160, 1, false]] }));
+    assertInvariants(result);
+    assert.deepEqual(pick(result, 'balance'), [9120, -3040, -3040, -3040]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [9100, -3000, -3000, -3100]);
+  });
+
+  test('精算金額が 100 円に満たなければ 0 円になり、送金がなくなる', () => {
+    // 100 円を 3 人で分けると 34、33、33 円。立替者の受取 66 円と、2 人の支払 33 円は 0 円になる。
+    const result = calculateSettlement(makeInput({ count: 3, expenses: [[100, 1]] }));
+    assertInvariants(result);
+    assert.deepEqual(pick(result, 'balance'), [66, -33, -33]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [0, 0, 0]);
+    assert.deepEqual(result.transfers, []);
+    assert.equal(result.isComplete, true);
+  });
+
+  test('そろえた金額が 0 円になった参加者は、送金に現れない', () => {
+    // 9120 円を 3 人で分けると 1 人 3040 円。m2 は 3000 円を立て替えており、支払 40 円が 0 円になる。
+    const result = calculateSettlement(makeInput({ count: 3, expenses: [[6120, 1], [3000, 2]] }));
+    assertInvariants(result);
+    assert.deepEqual(pick(result, 'balance'), [3080, -40, -3040]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [3100, 0, -3100]);
+    assert.deepEqual(result.transfers, [{ fromId: 'm3', toId: 'm1', amount: 3100 }]);
+    assert.equal(result.isRounded, true);
+  });
+
+  test('精算を確定できない場合は、精算金額をそろえない', () => {
+    const result = calculateSettlement(makeInput({ count: 3, expenses: [[10000, null]], unitPrice: 5001, buyer: 1, organizer: 1 }));
+    assertInvariants(result);
+    assert.equal(result.isComplete, false);
+    // 立替者のいない 10000 円の分だけ、精算金額の合計が 0 円にならない。
+    assert.deepEqual(pick(result, 'balance'), [1667, -5834, -5833]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [1667, -5834, -5833]);
+    assert.equal(result.isRounded, false);
+    assert.deepEqual(result.transfers, []);
+  });
+
+  test('参加者が 1 人なら 0 円のまま', () => {
+    const result = calculateSettlement(makeInput({ count: 1, expenses: [[5555, 1]], unitPrice: 4321 }));
+    assertInvariants(result);
+    assert.deepEqual(pick(result, 'balance'), [0]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [0]);
   });
 });
 
@@ -667,10 +960,11 @@ describe('docs/calculation.md の計算例', () => {
     assert.deepEqual(pick(result, 'commonShare'), [8317, 650, 8317, 8316]);
     assert.deepEqual(pick(result, 'due'), [11317, 3650, 11317, 11316]);
     assert.deepEqual(pick(result, 'balance'), [2483, 19350, -10517, -11316]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [2500, 19300, -10500, -11300]);
     assert.deepEqual(result.transfers, [
-      { fromId: 'm4', toId: 'm2', amount: 11316 },
-      { fromId: 'm3', toId: 'm2', amount: 8034 },
-      { fromId: 'm3', toId: 'm1', amount: 2483 },
+      { fromId: 'm4', toId: 'm2', amount: 11300 },
+      { fromId: 'm3', toId: 'm2', amount: 8000 },
+      { fromId: 'm3', toId: 'm1', amount: 2500 },
     ]);
   });
 
@@ -680,6 +974,12 @@ describe('docs/calculation.md の計算例', () => {
     assert.deepEqual(pick(result, 'commonShare'), [7400, 3400, 7400, 7400]);
     assert.deepEqual(pick(result, 'due'), [10400, 6400, 10400, 10400]);
     assert.deepEqual(pick(result, 'balance'), [3400, 16600, -9600, -10400]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [3400, 16600, -9600, -10400]);
+    assert.deepEqual(result.transfers, [
+      { fromId: 'm4', toId: 'm2', amount: 10400 },
+      { fromId: 'm3', toId: 'm2', amount: 6200 },
+      { fromId: 'm3', toId: 'm1', amount: 3400 },
+    ]);
   });
 
   test('例4 交通費の均等負担額を超える定額割引', () => {
@@ -709,11 +1009,68 @@ describe('docs/calculation.md の計算例', () => {
     const result = calculateSettlement(
       makeInput({ count: 5, owners: [1, 2], mode: HALF, expenses: [[12000, 1], [8000, 2]] }),
     );
+    assert.deepEqual(pick(result, 'roundedBalance'), [10000, 6000, -5400, -5300, -5300]);
     assert.deepEqual(result.transfers, [
-      { fromId: 'm3', toId: 'm1', amount: 5334 },
-      { fromId: 'm4', toId: 'm2', amount: 5333 },
-      { fromId: 'm5', toId: 'm1', amount: 4666 },
-      { fromId: 'm5', toId: 'm2', amount: 667 },
+      { fromId: 'm3', toId: 'm1', amount: 5400 },
+      { fromId: 'm4', toId: 'm2', amount: 5300 },
+      { fromId: 'm5', toId: 'm1', amount: 4600 },
+      { fromId: 'm5', toId: 'm2', amount: 700 },
+    ]);
+  });
+
+  test('例7 一括購入者と幹事が別の参加者', () => {
+    const result = calculateSettlement(makeInput({ count: 3, unitPrice: 5000, buyer: 2, organizer: 1 }));
+    assert.deepEqual(pick(result, 'roundedBalance'), [-10000, 12500, -2500]);
+    assert.deepEqual(result.transfers, [
+      { fromId: 'm1', toId: 'm2', amount: 10000 },
+      { fromId: 'm3', toId: 'm2', amount: 2500 },
+    ]);
+  });
+
+  test('例8 割り切れない金額', () => {
+    const result = calculateSettlement(
+      makeInput({ count: 3, expenses: [[10000, 1]], unitPrice: 5001, buyer: 1, organizer: 1 }),
+    );
+    assert.deepEqual(pick(result, 'balance'), [11667, -5834, -5833]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [11700, -5900, -5800]);
+    assert.deepEqual(result.transfers, [
+      { fromId: 'm2', toId: 'm1', amount: 5900 },
+      { fromId: 'm3', toId: 'm1', amount: 5800 },
+    ]);
+  });
+
+  test('例9 精算金額が同じ参加者をそろえる場合', () => {
+    const result = calculateSettlement(makeInput({ count: 4, expenses: [[12000, 1], [160, 2]] }));
+    assertInvariants(result);
+    assert.deepEqual(pick(result, 'balance'), [8960, -2880, -3040, -3040]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [8900, -2900, -3000, -3000]);
+    assert.deepEqual(result.transfers, [
+      { fromId: 'm3', toId: 'm1', amount: 3000 },
+      { fromId: 'm4', toId: 'm1', amount: 3000 },
+      { fromId: 'm2', toId: 'm1', amount: 2900 },
+    ]);
+  });
+
+  test('例10 精算金額が同じ参加者をそろえられない場合', () => {
+    const result = calculateSettlement(makeInput({ count: 4, expenses: [[12160, 1]] }));
+    assertInvariants(result);
+    assert.deepEqual(pick(result, 'balance'), [9120, -3040, -3040, -3040]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [9100, -3000, -3000, -3100]);
+    assert.deepEqual(result.transfers, [
+      { fromId: 'm4', toId: 'm1', amount: 3100 },
+      { fromId: 'm2', toId: 'm1', amount: 3000 },
+      { fromId: 'm3', toId: 'm1', amount: 3000 },
+    ]);
+  });
+
+  test('例11 100 円に満たない精算金額', () => {
+    const result = calculateSettlement(makeInput({ count: 4, expenses: [[4540, 1], [1500, 2]] }));
+    assertInvariants(result);
+    assert.deepEqual(pick(result, 'balance'), [3030, -10, -1510, -1510]);
+    assert.deepEqual(pick(result, 'roundedBalance'), [3000, 0, -1500, -1500]);
+    assert.deepEqual(result.transfers, [
+      { fromId: 'm3', toId: 'm1', amount: 1500 },
+      { fromId: 'm4', toId: 'm1', amount: 1500 },
     ]);
   });
 

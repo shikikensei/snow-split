@@ -2,14 +2,15 @@
  * LINE に貼り付ける精算結果の文面を作る。DOM に依存しない。
  */
 
-import { toYen } from './calculator.js';
-import { formatYen } from './format.js';
+import { toYen, TRANSFER_UNIT } from './calculator.js';
+import { formatNumber, formatYen } from './format.js';
 import { displayNames } from './trip.js';
 
 /**
  * @param {import('./trip.js').Trip} trip
  * @param {import('./calculator.js').Settlement} settlement trip から計算した精算結果
- * @returns {string} 走行会名称、費用内訳、会社補助金額、個人別負担額、送金の一覧を含む文面
+ * @returns {string} 走行会名称、費用内訳、会社補助金額、個人別負担額、送金の一覧を含む文面。
+ *   個人別負担額は 1 円単位、送金額は 100 円単位で書く。そろえて金額が変わった場合は、その旨を注記する
  */
 export function buildShareText(trip, settlement) {
   const names = displayNames(trip);
@@ -34,6 +35,7 @@ export function buildShareText(trip, settlement) {
   for (const { fromId, toId, amount } of settlement.transfers) {
     lines.push(`${nameOf(fromId)} → ${nameOf(toId)}　${formatYen(amount)}`);
   }
+  if (settlement.isRounded) lines.push(`※送金額は${formatNumber(TRANSFER_UNIT)}円単位にそろえています`);
 
   const organizerName = nameOf(trip.organizerId);
   if (settlement.subsidy > 0 && organizerName) {
