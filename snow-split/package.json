@@ -1,0 +1,11 @@
+{
+  "name": "snow-split",
+  "version": "0.1.0",
+  "private": true,
+  "description": "スノーボード同好会の走行会向け割り勘シミュレーター",
+  "type": "module",
+  "scripts": {
+    "start": "node scripts/serve.mjs",
+    "test": "node --test"
+  }
+}
